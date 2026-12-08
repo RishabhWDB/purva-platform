@@ -1,0 +1,8 @@
+[Unit]
+Description=Monitoring: nightly disk snapshot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/monitoring/monitoring/vm/snapshot.py /opt/monitoring

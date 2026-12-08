@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Runs on the monitoring VM every 5 minutes (monitoring-sync.timer), as root:
+#   1. pull main of the platform repo (the only way anything on the VM changes)
+#   2. install this folder's systemd units if they changed
+#   3. Key Vault -> secret files (keyvault.py), settings -> config files (render.py)
+#   4. docker compose up: restarts only the services whose settings changed
+#   5. Grafana teams and folder permissions from users.conf (access.py)
+# Log: journalctl -u monitoring-sync
+set -euo pipefail
+
+main() {
+  local repo=/opt/monitoring state=/var/lib/monitoring
+  local m="$repo/monitoring" old new out reload=0 u vault
+
+  exec 9>/run/monitoring-sync.lock
+  flock -n 9 || { echo "another sync is running"; return 0; }
+
+  old="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" fetch -q origin main
+  git -C "$repo" reset -q --hard origin/main
+  new="$(git -C "$repo" rev-parse HEAD)"
+  [ "$old" = "$new" ] || echo "repo: ${old:0:7} -> ${new:0:7}"
+
+  for u in "$m"/vm/systemd/*; do
+    if ! cmp -s "$u" "/etc/systemd/system/$(basename "$u")"; then
+      install -m 644 "$u" /etc/systemd/system/
+      reload=1
+    fi
+  done
+  if [ "$reload" = 1 ]; then
+    systemctl daemon-reload
+    systemctl enable -q monitoring-sync.timer monitoring-snapshot.timer
+    echo "systemd units updated"
+  fi
+
+  vault="$(python3 -c "import sys; sys.path.insert(0, '$m/vm'); from common import conf; print(conf('$m/monitoring.conf')['KEY_VAULT'])")"
+  install -d -m 700 "$state" "$state/secrets"
+  python3 "$m/vm/keyvault.py" --repo "$repo" --out "$state/secrets" --vault "$vault"
+  python3 "$m/vm/render.py" --repo "$repo" --secrets "$state/secrets" --out "$state/rendered"
+
+  if ! out="$(docker compose -f "$m/compose.yaml" --env-file "$state/rendered/compose.env" \
+      up -d --build --remove-orphans --quiet-pull 2>&1)"; then
+    printf '%s\n' "$out"
+    echo "docker compose up failed"
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -E "Recreate|Creat|Start|Pull|Built|Remov" | grep -v "Running" || true
+
+  python3 "$m/vm/access.py" --repo "$repo" --secrets "$state/secrets"
+  docker image prune -f >/dev/null 2>&1 || true
+}
+
+main "$@"

@@ -27,6 +27,8 @@ this repo, every 5 min ──finds the new image──▶ deploys it with apps/<
 | `scripts/azure-setup.sh` | Cloud Shell, once: creates the deployer and takes deploy rights away from the teams. |
 | `scripts/deploy-timer.sh` | Cloud Shell, once: the Azure timer that starts the workflow every 5 minutes. |
 | `.github/workflows/deploy.yml` | Runs when the timer starts it, on a push to main, or by hand. |
+| `monitoring/` | The monitoring VM: up/down checks, AI key checks, Azure costs, logs, alert emails. See [monitoring/README.md](monitoring/README.md). |
+| `scripts/monitoring-setup.sh` | Cloud Shell: creates the monitoring VM and sets its secrets. |
 
 ## How a deploy works
 

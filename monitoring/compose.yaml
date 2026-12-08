@@ -1,0 +1,146 @@
+# Everything that runs on the monitoring VM. Started by vm/sync.sh:
+#   docker compose --env-file <rendered>/compose.env up -d
+# RENDERED and SECRETS are folders vm/render.py and vm/secrets.py fill; each
+# CONFIG_HASH label changes when that service's settings change, so compose
+# restarts only that service.
+name: monitoring
+
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:            # HTTPS front door for Grafana
+    <<: *defaults
+    image: caddy:2.11.9
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    labels: { config-hash: "${HASH_CADDY}" }
+    mem_limit: 64m
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana-oss:13.0.2
+    ports: ["127.0.0.1:3000:3000"]     # for vm/access.py; the world reaches it through caddy
+    env_file: ${RENDERED}/grafana.env
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
+      GF_AUTH_GITHUB_CLIENT_ID__FILE: /run/secrets/github-client-id
+      GF_AUTH_GITHUB_CLIENT_SECRET__FILE: /run/secrets/github-client-secret
+      GOMEMLIMIT: 250MiB
+    volumes:
+      - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ${RENDERED}/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ${RENDERED}/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+      - ${SECRETS}/grafana-admin-password:/run/secrets/grafana-admin-password:ro
+      - ${SECRETS}/github-client-id:/run/secrets/github-client-id:ro
+      - ${SECRETS}/github-client-secret:/run/secrets/github-client-secret:ro
+      - ${SECRETS}/postgres-reader-password:/run/secrets/postgres-reader-password:ro
+    labels: { config-hash: "${HASH_GRAFANA}" }
+    mem_limit: 320m
+
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:v3.16.0
+    environment:
+      GOMEMLIMIT: 200MiB
+    command:
+      - --config.file=/etc/prometheus/prometheus.json
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=400d
+      - --storage.tsdb.retention.size=4GB
+    volumes:
+      - ${RENDERED}/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    labels: { config-hash: "${HASH_PROMETHEUS}" }
+    mem_limit: 256m
+
+  alertmanager:
+    <<: *defaults
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.json
+      - --storage.path=/alertmanager
+      - --web.external-url=${PUBLIC_URL}
+    volumes:
+      - ${RENDERED}/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+      - ${SECRETS}/smtp-password:/run/secrets/smtp-password:ro
+    labels: { config-hash: "${HASH_ALERTMANAGER}" }
+    mem_limit: 64m
+
+  blackbox:         # pings the always-on apps
+    <<: *defaults
+    image: prom/blackbox-exporter:v0.30.0
+    command: ["--config.file=/etc/blackbox/blackbox.json"]
+    volumes:
+      - ${RENDERED}/blackbox:/etc/blackbox:ro
+    labels: { config-hash: "${HASH_BLACKBOX}" }
+    mem_limit: 64m
+
+  node-exporter:    # the VM's own CPU, memory, disk
+    <<: *defaults
+    image: prom/node-exporter:v1.13.1
+    command: ["--path.rootfs=/host", "--collector.disable-defaults",
+              "--collector.cpu", "--collector.meminfo", "--collector.filesystem",
+              "--collector.loadavg", "--collector.netdev", "--collector.uname",
+              "--collector.time", "--collector.diskstats", "--collector.pressure"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    mem_limit: 64m
+
+
+  postgres:         # daily Azure costs (written by collector, read by Grafana)
+    <<: *defaults
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: costs
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+      - ${SECRETS}/postgres-password:/run/secrets/postgres-password:ro
+      - ${SECRETS}/postgres-reader-password:/run/secrets/postgres-reader-password:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "costs"]
+      interval: 10s
+      retries: 30
+    mem_limit: 128m
+
+  collector:        # Azure costs every 6 hours, AI provider keys every 5 minutes
+    <<: *defaults
+    build: ./collector
+    image: monitoring/collector:local
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      SUBSCRIPTION_ID: ${SUBSCRIPTION_ID}
+      APPS: ${APPS}
+      PGHOST: postgres
+      PGDATABASE: costs
+      PGUSER: postgres
+      PGPASSFILE_RAW: /run/secrets/postgres-password
+      AZURE_MGMT_URL: ${AZURE_MGMT_URL:-https://management.azure.com}
+      IMDS_URL: ${IMDS_URL:-http://169.254.169.254}
+    volumes:
+      - ${SECRETS}/postgres-password:/run/secrets/postgres-password:ro
+      - ${SECRETS}/ai-keys.json:/run/secrets/ai-keys.json:ro
+    labels: { config-hash: "${HASH_COLLECTOR}" }
+    mem_limit: 96m
+
+volumes:
+  caddy-data:
+  caddy-config:
+  grafana-data:
+  prometheus-data:
+  alertmanager-data:
+  postgres-data:

@@ -1,0 +1,32 @@
+#cloud-config
+# First boot of the monitoring VM (scripts/monitoring-setup.sh fills in __REPO__).
+# After this, everything comes from the repo through vm/sync.sh.
+package_update: true
+package_upgrade: true
+packages: [docker.io, docker-compose-v2, git, python3, unattended-upgrades]
+swap:
+  filename: /swapfile
+  size: 2147483648
+write_files:
+  # Security updates every day; when one needs a reboot, reboot at 21:30 UTC (03:00 IST).
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+  - path: /etc/apt/apt.conf.d/52monitoring-upgrades
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "21:30";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+  - path: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "local", "live-restore": true}
+runcmd:
+  - systemctl restart docker
+  - git clone https://github.com/__REPO__.git /opt/monitoring
+  - install -m 644 /opt/monitoring/monitoring/vm/systemd/* /etc/systemd/system/
+  - systemctl daemon-reload
+  - systemctl enable --now monitoring-sync.timer monitoring-snapshot.timer
+  - systemctl start --no-block monitoring-sync.service

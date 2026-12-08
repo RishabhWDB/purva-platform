@@ -1,0 +1,9 @@
+[Unit]
+Description=Monitoring: pull the platform repo and apply it
+After=docker.service network-online.target
+Wants=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/monitoring/monitoring/vm/sync.sh
+TimeoutStartSec=30min

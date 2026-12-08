@@ -1,0 +1,25 @@
+# SITE_ADDRESS is the VM's web address (Caddy gets and renews its HTTPS
+# certificate from Let's Encrypt by itself), or ":80" when testing locally.
+{
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	encode gzip
+
+	# Grafana's own metrics stay private.
+	handle /metrics {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy grafana:3000
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
