@@ -239,7 +239,7 @@ def costs(ctx):
              "day to report usage, so today and yesterday fill in late. Amounts are before tax, in the "
              "subscription's billing currency.", h=3),
     ]
-    return board("overview-costs", "Azure costs", items, tags=["overview", "cost"], time="now-30d", refresh="")
+    return board("overview-costs", "Azure costs", items, tags=["overview", "costs"], time="now-30d", refresh="")
 
 
 
