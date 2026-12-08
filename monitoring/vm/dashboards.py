@@ -127,6 +127,15 @@ def bars(title, targets, unit=None, w=12, h=8, desc=""):
                           "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}})
 
 
+def alert_list(title, w=24, h=8):
+    """Grafana's own alert rules (they live in Grafana, not Prometheus) that are firing or pending."""
+    return panel("alertlist", title, [], w, h, options={
+        "viewMode": "list", "groupMode": "default", "maxItems": 30, "sortOrder": 1,
+        "dashboardAlerts": False, "alertName": "", "alertInstanceLabelFilter": "",
+        "stateFilter": {"firing": True, "pending": True, "noData": True, "normal": False, "error": True},
+        "showInactiveAlerts": False, "grouping": []})
+
+
 def row(title):
     return {"type": "row", "title": title, "collapsed": False, "panels": [], "_w": 24, "_h": 1}
 
@@ -187,23 +196,8 @@ def status(ctx):
         text("Sleeping apps", "Not pinged: they sleep when nobody uses them, and a ping would wake them "
              "(and cost money).\n\n" + ", ".join(f"`{a}`" for a in sleepers), w=12, h=4),
         ai_keys_panel(),
-        row("Azure costs"),
-        stat("Azure, this month so far", [prom("azure_cost_month_to_date", instant=True)],
-             unit=ctx.cost_unit, w=6, decimals=2),
-        stat("Azure, yesterday", [prom("azure_cost_yesterday", instant=True)], unit=ctx.cost_unit, w=6, decimals=2),
-        stat("Last month", [pg("SELECT coalesce(sum(cost),0) AS value FROM costs WHERE day >= "
-                               "date_trunc('month', current_date) - interval '1 month' AND day < "
-                               "date_trunc('month', current_date)", "table")], unit=ctx.cost_unit, w=12, decimals=2),
-        bars("Azure this month, by resource group",
-             [pg("SELECT resource_group AS metric, sum(cost) AS value, now() AS time FROM costs "
-                 "WHERE day >= date_trunc('month', current_date) GROUP BY 1 ORDER BY 2 DESC", fmt="time_series")],
-             unit=ctx.cost_unit, w=24, h=10),
         row("Alerts"),
-        table("Firing now", [prom('ALERTS{alertstate="firing"}', instant=True, fmt="table")], w=24, h=6,
-              transformations=[{"id": "organize", "options": {
-                  "excludeByName": {"Time": True, "Value": True, "__name__": True, "alertstate": True,
-                                    "job": True, "instance": True, "module": True},
-                  "renameByName": {"alertname": "Alert"}}}]),
+        alert_list("Firing now"),
     ]
     return board("overview-status", "Status", items, tags=["overview"], time="now-24h")
 
@@ -247,6 +241,11 @@ def costs(ctx):
 SHARED = "shared (platform)"
 
 
+def coloured(p, overrides):
+    p["fieldConfig"]["overrides"] = overrides
+    return p
+
+
 def by_project(ctx):
     """Azure + AI API costs per app; everything else (registry, monitoring...) is shared."""
     u = ctx.cost_unit
@@ -262,23 +261,51 @@ def by_project(ctx):
                  "coalesce(sum(c.api), 0) AS \"AI APIs\", coalesce(sum(c.azure + c.api), 0) AS \"Total\" "
                  "FROM p LEFT JOIN c USING (project) GROUP BY 1 ORDER BY 4 DESC, 1")
     money = {"unit": u, "decimals": 2}
-    tbl = table("Per project (selected time range)", [pg(total_sql, "table")], w=24, h=12,
-                desc="Azure: the project's resource group. AI APIs: OpenRouter and DeepInfra spend, "
-                     "converted at that day's USD to INR rate. Groq and Gemini are free tiers (counted as 0). "
-                     f"'{SHARED}': resource groups and keys that belong to no single app.")
-    tbl["fieldConfig"]["defaults"].update(money)
-    tbl["options"]["footer"] = {"show": True, "reducer": ["sum"], "fields": ["Azure", "AI APIs", "Total"]}
-    tbl["options"]["sortBy"] = [{"displayName": "Total", "desc": True}]
+    bar_sql = (f"SELECT \"Project\", nullif(\"Azure\", 0) AS \"Azure\", nullif(\"AI APIs\", 0) AS \"AI APIs\" "
+               f"FROM ({total_sql}) t")
+    pie_sql = f"SELECT \"Project\", \"Total\" FROM ({total_sql}) t WHERE \"Total\" > 0"
+    # One colour per project on every chart.
+    colours = ["green", "yellow", "blue", "orange", "red", "purple", "dark-green", "super-light-blue",
+               "dark-yellow", "light-purple", "brown"]
+    names_all = sorted(ctx.apps) + [SHARED]
+    per_project = [{"matcher": {"id": "byName", "options": n},
+                    "properties": [{"id": "color", "value": {"mode": "fixed",
+                                                             "fixedColor": colours[i % len(colours)]}}]}
+                   for i, n in enumerate(names_all)]
+    split = panel("barchart", "Per project: Azure + AI APIs (selected time range)", [pg(bar_sql, "table")],
+                  w=14, h=12, desc="Largest first. Azure: the project's resource group. AI APIs: OpenRouter and "
+                  "DeepInfra spend at that day's USD to INR rate; Groq and Gemini are free tiers (0). "
+                  f"'{SHARED}': resource groups and keys that belong to no single app.",
+                  defaults={**money, "color": {"mode": "palette-classic"}, "min": 0,
+                            "custom": {"fillOpacity": 85, "lineWidth": 0, "axisPlacement": "auto"}},
+                  overrides=[{"matcher": {"id": "byName", "options": "Azure"},
+                              "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
+                             {"matcher": {"id": "byName", "options": "AI APIs"},
+                              "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]}],
+                  options={"orientation": "horizontal", "stacking": "normal", "showValue": "auto",
+                           "xField": "Project", "barWidth": 0.7, "groupWidth": 0.7, "fullHighlight": False,
+                           "xTickLabelRotation": 0, "xTickLabelSpacing": 0,
+                           "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom",
+                                      "calcs": []},
+                           "tooltip": {"mode": "multi", "sort": "desc"}})
+    share = panel("piechart", "Share of the total", [pg(pie_sql, "table")], w=10, h=12,
+                  defaults={**money, "color": {"mode": "palette-classic"}}, overrides=per_project,
+                  options={"pieType": "donut", "displayLabels": [],
+                           "reduceOptions": {"values": True, "calcs": ["lastNotNull"], "fields": "/^Total$/"},
+                           "legend": {"showLegend": True, "displayMode": "table", "placement": "bottom",
+                                      "values": ["value", "percent"]},
+                           "tooltip": {"mode": "single", "sort": "none"}})
     tot = lambda col: pg(f"SELECT coalesce(sum({col}), 0) AS value FROM ({combined}) c", "table")
     items = [
         stat("Azure", [tot("azure")], unit=u, w=8, decimals=2),
         stat("AI APIs", [tot("api")], unit=u, w=8, decimals=2),
         stat("Combined", [tot("azure + api")], unit=u, w=8, decimals=2),
-        tbl,
-        series("Per day, by project (Azure + AI APIs)",
+        split,
+        share,
+        coloured(series("Per day, by project (Azure + AI APIs)",
                [pg(f"SELECT day::timestamptz AS time, project AS metric, sum(azure + api) AS value "
                    f"FROM ({combined}) c GROUP BY 1, 2 ORDER BY 1")],
-               unit=u, w=24, h=10, bars=True, stack=True),
+               unit=u, w=24, h=10, bars=True, stack=True), per_project),
         series("AI APIs per day, by project",
                [pg(f"SELECT day::timestamptz AS time, {proj('app')} || ' (' || provider || ')' AS metric, "
                    f"sum(cost) AS value FROM api_costs_daily WHERE {rng} GROUP BY 1, 2 ORDER BY 1")],
