@@ -136,6 +136,14 @@ def alert_list(title, w=24, h=8):
         "showInactiveAlerts": False, "grouping": []})
 
 
+def pinned(p, last, show=True):
+    """Always show the last <last> (e.g. "30d"), whatever the dashboard's time picker says,
+    so zooming a chart or picking an old range never blanks a 'right now' panel."""
+    p["timeFrom"] = last
+    p["hideTimeOverride"] = not show
+    return p
+
+
 def row(title):
     return {"type": "row", "title": title, "collapsed": False, "panels": [], "_w": 24, "_h": 1}
 
@@ -173,25 +181,25 @@ KEYS_UPDOWN = [{"type": "value", "options": {"1": {"text": "WORKS", "color": "gr
 
 
 def ai_keys_panel(sel="", w=24, h=4):
-    return stat("AI provider keys (checked every 5 minutes)",
+    return pinned(stat("AI provider keys (checked every 5 minutes)",
                 [prom(f"ai_key_up{{{sel}}}", "{{key}}", instant=True)], w=w, h=h, mappings=KEYS_UPDOWN,
                 thresholds=_thr("red", 1, "green"), color="background", text_mode="value_and_name",
-                no_value="no key results for this time (keys added later, or none saved)",
-                desc="A free 'list models' call with each ai-key-* secret. Usage isn't tracked.")
+                no_value="no keys saved yet",
+                desc="A free 'list models' call with each ai-key-* secret. Always the latest result."), "10m", False)
 
 
 def status(ctx):
     sleepers = ctx.sleeping()
     items = [
         row("Apps"),
-        stat("Up now (always-on apps, checked every minute)",
-             [prom('probe_success{job="apps"}', "{{app}}", instant=True)],
-             w=24, h=4, mappings=UPDOWN, thresholds=_thr("red", 1, "green"), color="background",
-             text_mode="value_and_name", no_value="no data yet"),
-        stat("Uptime, last 7 days", [prom('avg_over_time(probe_success{job="apps"}[7d])', "{{app}}",
-                                          instant=True)],
-             unit="percentunit", decimals=2, w=12, h=4, text_mode="value_and_name",
-             thresholds=_thr("red", 0.99, "orange", 0.999, "green")),
+        pinned(stat("Up now (always-on apps, checked every minute)",
+                    [prom('probe_success{job="apps"}', "{{app}}", instant=True)],
+                    w=24, h=4, mappings=UPDOWN, thresholds=_thr("red", 1, "green"), color="background",
+                    text_mode="value_and_name", no_value="no data yet"), "10m", False),
+        pinned(stat("Uptime, last 7 days", [prom('avg_over_time(probe_success{job="apps"}[7d])', "{{app}}",
+                                                 instant=True)],
+                    unit="percentunit", decimals=2, w=12, h=4, text_mode="value_and_name",
+                    thresholds=_thr("red", 0.99, "orange", 0.999, "green")), "10m", False),
         series("Response time", [prom('probe_duration_seconds{job="apps"}', "{{app}}")], unit="s", w=12, h=8),
         text("Sleeping apps", "Not pinged: they sleep when nobody uses them, and a ping would wake them "
              "(and cost money).\n\n" + ", ".join(f"`{a}`" for a in sleepers), w=12, h=4),
@@ -339,10 +347,11 @@ def app_board(ctx, app):
     if on:
         sel = f'job="apps", app="{app}"'
         items += [
-            stat("Up now", [prom(f"probe_success{{{sel}}}", instant=True)], mappings=UPDOWN,
-                 thresholds=_thr("red", 1, "green"), color="background", no_value="no data yet"),
-            stat("Uptime, last 30 days", [prom(f"avg_over_time(probe_success{{{sel}}}[30d])", instant=True)],
-                 unit="percentunit", decimals=2, thresholds=_thr("red", 0.99, "orange", 0.999, "green")),
+            pinned(stat("Up now", [prom(f"probe_success{{{sel}}}", instant=True)], mappings=UPDOWN,
+                        thresholds=_thr("red", 1, "green"), color="background", no_value="no data yet"), "10m", False),
+            pinned(stat("Uptime, last 30 days", [prom(f"avg_over_time(probe_success{{{sel}}}[30d])", instant=True)],
+                        unit="percentunit", decimals=2, thresholds=_thr("red", 0.99, "orange", 0.999, "green")),
+                   "10m", False),
             series("Response time", [prom(f"probe_duration_seconds{{{sel}}}", "response time")], unit="s", w=12, h=4),
         ]
     else:
@@ -352,10 +361,10 @@ def app_board(ctx, app):
     items += [
         ai_keys_panel(f'app="{app}"', h=3) if app in ctx.key_apps else None,
         row("Azure cost"),
-        series("Per day", [pg(f"SELECT day::timestamptz AS time, service AS metric, sum(cost) AS value FROM costs "
-                              f"WHERE resource_group = '{app}' AND day BETWEEN $__timeFrom()::date AND "
-                              f"$__timeTo()::date GROUP BY 1,2 ORDER BY 1")],
-               unit=ctx.cost_unit, bars=True, stack=True, w=18),
+        pinned(series("Per day", [pg(f"SELECT day::timestamptz AS time, service AS metric, sum(cost) AS value "
+                                     f"FROM costs WHERE resource_group = '{app}' AND day BETWEEN "
+                                     f"$__timeFrom()::date AND $__timeTo()::date GROUP BY 1,2 ORDER BY 1")],
+                      unit=ctx.cost_unit, bars=True, stack=True, w=18), "30d"),
         stat("This month so far", [pg(f"SELECT coalesce(sum(cost),0) AS value FROM costs WHERE resource_group = "
                                       f"'{app}' AND day >= date_trunc('month', current_date)", "table")],
              unit=ctx.cost_unit, decimals=2, h=8),
