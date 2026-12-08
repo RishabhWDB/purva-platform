@@ -33,8 +33,8 @@ run() {
 load_platform
 M=monitoring/monitoring.conf
 [ -f "$M" ] || die "$M not found"
-GROUP="$(conf_get $M GROUP)"; VM="$(conf_get $M VM_NAME)"; SIZE="$(conf_get $M VM_SIZE)"
-IMAGE="$(conf_get $M VM_IMAGE)"; DISK="$(conf_get $M DISK_GB)"; LABEL="$(conf_get $M DNS_LABEL)"
+GROUP="$(conf_get $M GROUP)"; VM="$(conf_get $M VM_NAME)"; SIZES="$(conf_get $M VM_SIZES)"
+IMAGE="$(conf_get $M VM_IMAGE)"; IMAGE_ARM="$(conf_get $M VM_IMAGE_ARM64)"; DISK="$(conf_get $M DISK_GB)"; LABEL="$(conf_get $M DNS_LABEL)"
 KV="$(conf_get $M KEY_VAULT)"; WS_GROUP="$(conf_get $M LOG_WORKSPACE_GROUP)"; WS="$(conf_get $M LOG_WORKSPACE)"
 HOST="$LABEL.$P_LOCATION.cloudapp.azure.com"
 for v in "$GROUP" "$VM" "$KV" "$LABEL" "$WS_GROUP" "$WS"; do
@@ -67,11 +67,11 @@ grant() {
 }
 
 status() {
-  info "Monitoring: group $GROUP, VM $VM ($SIZE), Key Vault $KV"
+  info "Monitoring: group $GROUP, VM $VM, Key Vault $KV"
   if ! az group show -n "$GROUP" -o none 2>/dev/null; then info "  not set up yet: bash scripts/monitoring-setup.sh setup"; return 0; fi
   local power
   power="$(az vm get-instance-view -g "$GROUP" -n "$VM" --query "instanceView.statuses[?starts_with(code,'PowerState/')].displayStatus | [0]" -o tsv 2>/dev/null)"
-  info "  VM: ${power:-not found}"
+  info "  VM: ${power:-not found} ($(az vm show -g "$GROUP" -n "$VM" --query hardwareProfile.vmSize -o tsv 2>/dev/null))"
   info "  web: https://$HOST"
   info "  secrets in the vault:"
   az keyvault secret list --vault-name "$KV" --query "[].name" -o tsv 2>/dev/null | sort | sed 's/^/    /' \
@@ -124,18 +124,39 @@ setup() {
     done
   fi
 
-  info "3. VM $VM ($SIZE, ports 80 and 443 only, no SSH)"
-  if az vm show -g "$GROUP" -n "$VM" -o none 2>/dev/null; then info "  already there"
+  info "3. VM $VM (ports 80 and 443 only, no SSH)"
+  local vstate size image out made=""
+  vstate="$(az vm show -g "$GROUP" -n "$VM" --query provisioningState -o tsv 2>/dev/null)"
+  if [ "$vstate" = Failed ]; then
+    info "  removing the VM left by a failed attempt (it never started; nothing on it)"
+    run vm delete -g "$GROUP" -n "$VM" --yes -o none || die "can't remove the failed VM"
+    vstate=""
+  fi
+  if [ -n "$vstate" ]; then
+    info "  already there ($(az vm show -g "$GROUP" -n "$VM" --query hardwareProfile.vmSize -o tsv))"
   else
     tmp="$(mktemp)"
     sed "s#__REPO__#$P_REPO#" monitoring/vm/cloud-init.yaml > "$tmp"
-    run vm create -g "$GROUP" -n "$VM" -l "$P_LOCATION" --image "$IMAGE" --size "$SIZE" \
-      --os-disk-size-gb "$DISK" --storage-sku StandardSSD_LRS --os-disk-delete-option Delete \
-      --assign-identity '[system]' --public-ip-address "$VM-ip" --public-ip-sku Standard \
-      --public-ip-address-dns-name "$LABEL" --nsg "$VM-nsg" --nsg-rule NONE \
-      --admin-username azureuser --generate-ssh-keys --custom-data "$tmp" --tags purpose=monitoring -o none \
-      || { rm -f "$tmp"; die "VM create failed"; }
+    for size in $SIZES; do
+      if printf '%s' "$size" | grep -Eq '^Standard_[A-Z][0-9]+[a-z]*p'; then image="$IMAGE_ARM"; else image="$IMAGE"; fi
+      info "  trying $size"
+      if out="$(run vm create -g "$GROUP" -n "$VM" -l "$P_LOCATION" --image "$image" --size "$size" \
+          --os-disk-size-gb "$DISK" --storage-sku StandardSSD_LRS --os-disk-delete-option Delete \
+          --assign-identity '[system]' --public-ip-address "$VM-ip" --public-ip-sku Standard \
+          --public-ip-address-dns-name "$LABEL" --nsg "$VM-nsg" --nsg-rule NONE \
+          --admin-username azureuser --generate-ssh-keys --custom-data "$tmp" --tags purpose=monitoring \
+          -o none 2>&1)"; then
+        made="$size"; info "  created: $size"; break
+      fi
+      case "$out" in
+        *AllocationFailed*|*SkuNotAvailable*|*OverconstrainedAllocationRequest*|*QuotaExceeded*|*OperationNotAllowed*)
+          info "  Azure has no room for $size right now; trying the next size"
+          az vm show -g "$GROUP" -n "$VM" -o none 2>/dev/null && run vm delete -g "$GROUP" -n "$VM" --yes -o none ;;
+        *) rm -f "$tmp"; printf '%s\n' "$out" >&2; die "VM create failed" ;;
+      esac
+    done
     rm -f "$tmp"
+    [ -n "$made" ] || die "none of these sizes has room in $P_LOCATION right now: $SIZES. Try again later, or add another size to VM_SIZES in $M"
   fi
   for rule in "web-http 100 80" "web-https 110 443"; do
     # shellcheck disable=SC2086 # split "name priority port"

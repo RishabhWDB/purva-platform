@@ -106,12 +106,12 @@ if the VM itself stops.
 
 | | per month |
 |---|---|
-| VM B2ats v2 (2 AMD vCPU, 1 GB) | ≈ ₹430 |
+| VM, 2 vCPU and 1 GB: B2pts v2 Arm (≈ ₹390), or if Azure has no room, B2ats v2 AMD (≈ ₹430) or B2ts v2 Intel (≈ ₹780) | ≈ ₹390–780 |
 | 32 GB Standard SSD | ≈ ₹250 |
 | Static public IP | ≈ ₹350 |
 | Nightly snapshots (incremental) | ≈ ₹50–100 |
 | Key Vault, VM-down alert, cost and log reads | ≈ ₹20 |
-| **Total** | **≈ ₹1,100** |
+| **Total** | **≈ ₹1,050–1,450** |
 
 To remove it all: `az group delete -n monitoring` (then, if you like, the VM's two
 read-only role assignments on the subscription and the log workspace, in IAM).
