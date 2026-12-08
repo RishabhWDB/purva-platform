@@ -176,7 +176,7 @@ def ai_keys_panel(sel="", w=24, h=4):
     return stat("AI provider keys (checked every 5 minutes)",
                 [prom(f"ai_key_up{{{sel}}}", "{{key}}", instant=True)], w=w, h=h, mappings=KEYS_UPDOWN,
                 thresholds=_thr("red", 1, "green"), color="background", text_mode="value_and_name",
-                no_value="no keys in the Key Vault yet",
+                no_value="no key results for this time (keys added later, or none saved)",
                 desc="A free 'list models' call with each ai-key-* secret. Usage isn't tracked.")
 
 
