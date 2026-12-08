@@ -39,8 +39,17 @@ main() {
   python3 "$m/vm/keyvault.py" --repo "$repo" --out "$state/secrets" --vault "$vault"
   python3 "$m/vm/render.py" --repo "$repo" --secrets "$state/secrets" --out "$state/rendered"
 
-  if ! out="$(docker compose -f "$m/compose.yaml" --env-file "$state/rendered/compose.env" \
-      up -d --build --remove-orphans --quiet-pull 2>&1)"; then
+  local dc=(docker compose -f "$m/compose.yaml" --env-file "$state/rendered/compose.env")
+  local services=() failed=0
+  # Build first: if a build fails (say a download times out), start everything else
+  # anyway and try the build again next sync.
+  if ! out="$("${dc[@]}" build --quiet 2>&1)"; then
+    printf '%s\n' "$out" | tail -n 15
+    echo "build failed; starting the rest, retrying in 5 minutes"
+    failed=1
+    mapfile -t services < <("${dc[@]}" config --services | grep -vx collector)
+  fi
+  if ! out="$("${dc[@]}" up -d --no-build --remove-orphans --quiet-pull "${services[@]}" 2>&1)"; then
     printf '%s\n' "$out"
     echo "docker compose up failed"
     return 1
@@ -49,6 +58,7 @@ main() {
 
   python3 "$m/vm/seed.py" --repo "$repo" --secrets "$state/secrets" --state "$state/seeded.json"
   docker image prune -f >/dev/null 2>&1 || true
+  return "$failed"
 }
 
 main "$@"
