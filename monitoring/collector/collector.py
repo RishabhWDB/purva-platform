@@ -280,6 +280,12 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not os.path.exists(COSTS_CSV):
         save([], dt.date.min, dt.date.min)  # an empty table until the first fetch
+    # Serve the last saved numbers straight away: a fresh fetch can take a while
+    # (Azure rate-limits the cost API), and a restart shouldn't blank the boxes.
+    rows = load()
+    if rows:
+        METRICS["text"] = numbers(rows, dt.datetime.now(dt.timezone.utc).date())
+        METRICS["ok"] = os.path.getmtime(COSTS_CSV)
     threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 9100), Handler).serve_forever, daemon=True).start()
     threading.Thread(target=key_loop, daemon=True).start()
     while True:
