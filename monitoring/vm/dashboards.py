@@ -152,7 +152,7 @@ UPDOWN = [{"type": "value", "options": {"1": {"text": "UP", "color": "green"},
                                         "0": {"text": "DOWN", "color": "red"}}}]
 
 
-def board(uid, title, items, tags=(), time="now-24h", refresh="1m", variables=None, desc=""):
+def board(uid, title, items, tags=(), time="now-24h", refresh="1m", variables=None, desc="", tz="browser"):
     """Lay panels out left to right, wrapping at 24 columns."""
     panels, x, y, line_h = [], 0, 0, 0
     for i, p in enumerate([p for p in items if p is not None], 1):
@@ -168,7 +168,7 @@ def board(uid, title, items, tags=(), time="now-24h", refresh="1m", variables=No
         line_h = max(line_h, h)
         if p["type"] == "row":
             x, y, line_h = 0, y + 1, 0
-    return {"uid": uid, "title": title, "description": desc, "tags": list(tags), "timezone": "browser",
+    return {"uid": uid, "title": title, "description": desc, "tags": list(tags), "timezone": tz,
             "schemaVersion": 41, "version": 1, "editable": False, "graphTooltip": 1,
             "time": {"from": time, "to": "now"}, "refresh": refresh, "panels": panels,
             "templating": {"list": variables or []}, "annotations": {"list": []}, "links": []}
@@ -237,11 +237,13 @@ def costs(ctx):
               [pg("SELECT resource_group AS \"Resource group\", service AS \"Service\", round(sum(cost)::numeric, 2) "
                   "AS \"Cost\" FROM costs WHERE day >= date_trunc('month', current_date) GROUP BY 1,2 "
                   "ORDER BY 3 DESC", "table")], w=24, h=12),
-        text("About these numbers", "From Azure Cost Management, refreshed every 6 hours. Azure takes up to a "
+        text("About these numbers", "From Azure Cost Management, refreshed every 6 hours; days are UTC days, "
+             "as Azure counts them. This is the whole Azure bill, including Azure AI services (on Costs by "
+             "project those count as AI APIs). Azure takes up to a "
              "day to report usage, so today and yesterday fill in late. Amounts are before tax, in the "
              "subscription's billing currency.", h=3),
     ]
-    return board("overview-costs", "Azure costs", items, tags=["overview", "costs"], time="now-30d", refresh="")
+    return board("overview-costs", "Azure costs", items, tags=["overview", "costs"], time="now-30d", refresh="", tz="utc")
 
 
 
@@ -330,13 +332,14 @@ def by_project(ctx):
         text("About these numbers",
              "Azure AI Foundry and Azure OpenAI are billed through Azure, so they come from the Azure bill "
              "and count as AI APIs, under the resource group that holds the AI resource. "
+             "Days are UTC days, as Azure counts them (this board's clock is UTC). "
              "Azure costs come from Azure Cost Management (refreshed every 6 hours; a day can take up to a "
              "day to fill in). AI API costs are read every 30 minutes from OpenRouter (per key) and DeepInfra "
              "(per account; the key needs billing:read), in USD, converted to INR at that day's rate. "
              "Groq and Gemini report no spend and are on free tiers, so they count as 0.", h=3),
     ]
     return board("overview-by-project", "Costs by project", items, tags=["overview", "costs"],
-                 time="now/M", refresh="")
+                 time="now/M", refresh="", tz="utc")
 
 
 def app_board(ctx, app):
