@@ -17,3 +17,19 @@ CREATE FOREIGN TABLE IF NOT EXISTS costs (
 ) SERVER files OPTIONS (filename '/costs/costs.csv', format 'csv', header 'true');
 
 GRANT SELECT ON costs TO grafana_reader;
+
+-- AI provider spend (collector: /data/api-costs.csv). One row per key per day:
+-- that key's spend so far this month in USD, and that day's USD->INR rate.
+CREATE FOREIGN TABLE IF NOT EXISTS api_costs (
+  day date, app text, provider text, key text, month_usd double precision, usd_inr double precision
+) SERVER files OPTIONS (filename '/costs/api-costs.csv', format 'csv', header 'true');
+
+-- Daily cost in INR: today's month-to-date minus the day before's (same month).
+-- The first day a key is seen in a month carries everything spent before it.
+CREATE OR REPLACE VIEW api_costs_daily AS
+SELECT day, app, provider, key,
+       greatest(month_usd - coalesce(lag(month_usd) OVER (
+                  PARTITION BY key, date_trunc('month', day) ORDER BY day), 0), 0) * usd_inr AS cost
+FROM api_costs;
+
+GRANT SELECT ON api_costs, api_costs_daily TO grafana_reader;

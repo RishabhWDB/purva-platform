@@ -6,8 +6,10 @@ logs, and emails when something is down or costs too much.
 | What | How |
 |---|---|
 | Is each always-on app up? | Pinged every minute (`HEALTH_PATH` in `apps/<app>.conf`). Sleeping apps (`MIN_REPLICAS=0`) are never pinged: it would wake them. |
-| Do the AI keys still work? | Every 5 minutes, one free "list models" call per key. No usage or spend is tracked. |
+| Do the AI keys still work? | Every 5 minutes, one free "list models" call per key. |
 | Azure costs | The whole subscription, per day, per resource group and service, from Cost Management (every 6 hours). |
+| AI API costs | Every 30 minutes, the month's spend from OpenRouter (per key) and DeepInfra (per account; the key needs `billing:read`), in USD, converted at that day's USD to INR rate. Groq and Gemini have no spend API and are on free tiers, so they count as 0. |
+| Costs by project | Overview → **Costs by project**: Azure (the app's resource group) + AI APIs per app, and combined; other groups show as "shared (platform)". |
 | Logs | Every app's output and Azure events (starts, crashes), straight from the Log Analytics workspace (kept 30 days). |
 
 Address: `https://monitoring-82aaf9d4.centralindia.cloudapp.azure.com`
@@ -56,7 +58,7 @@ What's there at the start (made once; after that the VM never changes it):
 
 | Folder | Starts visible to |
 |---|---|
-| Overview (Status, Azure costs) | team **managers** |
+| Overview (Status, Azure costs, Costs by project) | team **managers** |
 | One per app (up/down, its Azure cost, its logs) | team **team-&lt;app&gt;** |
 | Platform (the VM itself, every app's logs together) | admins only |
 | Alerts (the alert rules) | admins only |
@@ -83,7 +85,7 @@ All in Docker (`compose.yaml`), about 400 MB of the VM's 1 GB plus 2 GB swap:
 | grafana | dashboards, users, alerts and alert emails |
 | prometheus | stores the up/down, key and cost numbers (400 days) |
 | blackbox | pings the apps |
-| collector | Azure costs into a CSV file; AI key checks (`collector/collector.py`, plain Python, nothing installed) |
+| collector | Azure and AI API costs into CSV files; AI key checks (`collector/collector.py`, plain Python, nothing installed) |
 | postgres | reads that CSV as the `costs` table for the cost charts (`postgres/costs.sql`) |
 | node-exporter | the VM's own CPU, memory and disk |
 

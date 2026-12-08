@@ -16,7 +16,13 @@ Serves on :9100/metrics:
 
 AI keys, every 5 minutes: one free "list models" (or "about this key") call per
 key, read from /run/secrets/ai-keys.json ({"ai-key-groq-spark": "..."}). Nothing
-is sent to the model and no usage is counted.
+is sent to the model.
+
+AI spend, where the provider reports it (OpenRouter: per key; DeepInfra: per
+account, needs a key with billing:read): each key's spend so far this month, in
+USD, kept per day in /data/api-costs.csv with that day's USD->INR rate. Postgres
+turns it into a daily cost (api_costs_daily). Groq and Gemini have no spend API
+and are counted as free.
 """
 import csv
 import datetime as dt
@@ -39,6 +45,11 @@ APPS = set(filter(None, os.environ.get("APPS", "").split(",")))
 API = "2023-11-01"
 COSTS_CSV = os.environ.get("COSTS_CSV", "/data/costs.csv")
 COLUMNS = ["day", "resource_group", "service", "cost", "currency"]
+API_CSV = os.environ.get("API_COSTS_CSV", "/data/api-costs.csv")
+API_COLUMNS = ["day", "app", "provider", "key", "month_usd", "usd_inr"]
+SPEND_EVERY = float(os.environ.get("SPEND_EVERY_MINUTES", "30")) * 60
+USD_INR = float(os.environ.get("USD_TO_INR", "88"))  # used only if the daily rate can't be fetched
+FX_URL = os.environ.get("FX_URL", "https://api.frankfurter.app/latest?from=USD&to=INR")
 
 # provider -> (url, how the key is sent)
 PROVIDERS = {
@@ -200,9 +211,8 @@ def key_labels(name):
     return rest.split("-", 1)[0], ""
 
 
-def check_key(provider, key):
-    """HTTP status the provider gives this key (0 = no answer)."""
-    url, how = PROVIDERS[provider]
+def headers(provider, key):
+    how = PROVIDERS[provider][1]
     h = {"User-Agent": "key-check"}
     if how == "bearer":
         h["Authorization"] = f"Bearer {key}"
@@ -210,14 +220,87 @@ def check_key(provider, key):
         h[how] = key
     if provider == "anthropic":
         h["anthropic-version"] = "2023-06-01"
+    return h
+
+
+def get(url, h):
+    """(HTTP status, body bytes); status 0 = no answer."""
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=20) as r:
-            r.read(1 << 16)
-            return r.status
+            return r.status, r.read(1 << 20)
     except urllib.error.HTTPError as e:
-        return e.code
+        return e.code, b""
     except Exception:
-        return 0
+        return 0, b""
+
+
+def check_key(provider, key):
+    """(HTTP status the provider gives this key, body)."""
+    return get(PROVIDERS[provider][0], headers(provider, key))
+
+
+# ---- AI spend --------------------------------------------------------------------------
+
+FX = {"day": None, "rate": USD_INR}
+SPEND_LAST = [0.0]
+SPEND_NOTE = {}  # key -> last problem logged, so each is logged once
+
+
+def usd_inr(today):
+    if FX["day"] != today:
+        code, body = get(FX_URL, {"User-Agent": "cost-check"})
+        try:
+            FX["rate"] = float(json.loads(body)["rates"]["INR"])
+            FX["day"] = today
+        except Exception:
+            log(f"USD->INR rate unavailable ({code or 'no answer'}); using {FX['rate']}")
+            FX["day"] = today  # try again tomorrow
+    return FX["rate"]
+
+
+def month_usd(provider, key, body=None):
+    """Spend so far this UTC month in USD, or None if the provider doesn't say."""
+    if provider == "openrouter":
+        if body is None:
+            code, body = check_key(provider, key)
+            if code != 200:
+                return None
+        data = json.loads(body).get("data", {})
+        v = data.get("usage_monthly")
+        return float(v) + float(data.get("byok_usage_monthly") or 0) if v is not None else None
+    if provider == "deepinfra":
+        code, body = get("https://api.deepinfra.com/payment/usage?from=current", headers(provider, key))
+        if code != 200:
+            note = f"can't read DeepInfra spend ({code or 'no answer'}; the key needs billing:read)"
+            if SPEND_NOTE.get(key) != note:
+                SPEND_NOTE[key] = note
+                log(note)
+            return None
+        months = json.loads(body).get("months") or []
+        return sum(m.get("total_cost", 0) for m in months) / 100.0
+    return None
+
+
+def save_spend(found, today, rate):
+    """found: {key: (app, provider, usd)}; replace today's rows for those keys."""
+    rows = []
+    try:
+        with open(API_CSV, newline="") as f:
+            rows = [r for r in csv.DictReader(f)
+                    if not (r["day"] == today.isoformat() and r["key"] in found)]
+    except FileNotFoundError:
+        pass
+    for key, (app, provider, usd) in found.items():
+        rows.append({"day": today.isoformat(), "app": app, "provider": provider, "key": key,
+                     "month_usd": repr(usd), "usd_inr": repr(rate)})
+    rows.sort(key=lambda r: (r["day"], r["key"]))
+    tmp = API_CSV + ".tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.DictWriter(f, API_COLUMNS)
+        w.writeheader()
+        w.writerows(rows)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, API_CSV)
 
 
 def check_keys():
@@ -227,7 +310,8 @@ def check_keys():
     except (FileNotFoundError, ValueError):
         keys = {}
     out = ["# TYPE ai_key_up gauge", "# TYPE ai_key_http_status gauge"]
-    up_lines, code_lines = [], []
+    up_lines, code_lines, spend = [], [], {}
+    want_spend = time.time() - SPEND_LAST[0] >= SPEND_EVERY
     for name, key in sorted(keys.items()):
         if not key.strip():
             continue
@@ -235,9 +319,9 @@ def check_keys():
         if provider not in PROVIDERS:
             log(f"{name}: don't know how to check provider {provider!r}")
             continue
-        code = check_key(provider, key.strip())
+        code, body = check_key(provider, key.strip())
         if code != 200:
-            code = check_key(provider, key.strip())  # one retry before calling it down
+            code, body = check_key(provider, key.strip())  # one retry before calling it down
         # 429 = rate limited: the key itself works.
         up = 1 if code in (200, 429) else 0
         lab = f'key="{esc(name)}",provider="{esc(provider)}",app="{esc(app)}"'
@@ -245,6 +329,19 @@ def check_keys():
         code_lines.append(f"ai_key_http_status{{{lab}}} {code}")
         if not up:
             log(f"{name}: {provider} answered {code or 'nothing'}")
+        if want_spend and provider in ("openrouter", "deepinfra"):
+            try:
+                usd = month_usd(provider, key.strip(), body if code == 200 else None)
+            except Exception as e:
+                usd = None
+                log(f"{name}: spend unreadable: {type(e).__name__}")
+            if usd is not None:
+                spend[name] = (app, provider, usd)
+    if want_spend:
+        SPEND_LAST[0] = time.time()
+        if spend:
+            today = dt.datetime.now(dt.timezone.utc).date()
+            save_spend(spend, today, usd_inr(today))
     with LOCK:
         METRICS["keys"] = "\n".join([out[0]] + up_lines + [out[1]] + code_lines) + "\n"
 
@@ -280,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not os.path.exists(COSTS_CSV):
         save([], dt.date.min, dt.date.min)  # an empty table until the first fetch
+    if not os.path.exists(API_CSV):
+        save_spend({}, dt.date.min, USD_INR)
     # Serve the last saved numbers straight away: a fresh fetch can take a while
     # (Azure rate-limits the cost API), and a restart shouldn't blank the boxes.
     rows = load()

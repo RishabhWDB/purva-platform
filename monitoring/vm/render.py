@@ -165,7 +165,7 @@ def main():
         ai_keys = {}
     key_apps = [x for x in app_confs if any(k.endswith("-" + x) for k in ai_keys)]
     ctx = dashboards.Ctx(plat["SUBSCRIPTION_ID"], region, ws, app_confs,
-                         mon.get("COST_CURRENCY_UNIT", "currencyINR"), key_apps)
+                         mon.get("COST_CURRENCY_UNIT", "prefix:₹"), key_apps)
 
     # Rebuild the generated folders from scratch so removed apps disappear.
     for d in ("grafana", "prometheus", "blackbox"):
