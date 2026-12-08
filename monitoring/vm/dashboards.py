@@ -1,9 +1,9 @@
 """Grafana dashboards, built from apps/*.conf by render.py.
 
-Folders (vm/access.py sets who sees which):
-  Overview/   Status, Azure costs               manager(s) and admin
-  <app>/      one dashboard per app             that app's team and admin
-  Platform/   the VM, scrapes, all logs         admin only
+Folders (who sees which starts as below, set once by vm/seed.py; change it in Grafana):
+  Overview/   Status, Azure costs               team "managers" and admins
+  <app>/      one dashboard per app             team "team-<app>" and admins
+  Platform/   the VM, scrapes, all logs         admins only
 """
 
 PROM = {"type": "prometheus", "uid": "prometheus"}

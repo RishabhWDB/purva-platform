@@ -42,21 +42,6 @@ def apps(repo):
     return out
 
 
-def users(path):
-    """users.conf -> {"admin": [...], "manager": [...], "team": {login: [apps]}}"""
-    out = {"admin": [], "manager": [], "team": {}}
-    for row in table(path):
-        login, role = row[0], (row[1].lower() if len(row) > 1 else "")
-        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login):
-            raise ValueError(f"users.conf: bad GitHub login {login!r}")
-        if role in ("admin", "manager"):
-            out[role].append(login)
-        elif role == "team" and len(row) > 2:
-            out["team"].setdefault(login, []).extend(row[2:])
-        else:
-            raise ValueError(f"users.conf: {login}: role must be admin, manager or team <app>..")
-    return out
-
 
 
 

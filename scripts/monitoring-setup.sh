@@ -4,13 +4,12 @@
 # DRY_RUN=1 changes nothing.
 #
 #   bash scripts/monitoring-setup.sh status        what exists, the web address, last sync
-#   bash scripts/monitoring-setup.sh setup         create or fix everything (asks once for an
-#                                                  email for "the VM itself is down" alerts)
+#   bash scripts/monitoring-setup.sh setup         create or fix everything (asks once for your
+#                                                  email: alerts go there until you change it)
+#   bash scripts/monitoring-setup.sh password      the Grafana "admin" password
 #   bash scripts/monitoring-setup.sh secret NAME   set a Key Vault secret (typed hidden), e.g.
-#                                                  github-client-id, github-client-secret,
 #                                                  smtp-user, smtp-password, smtp-from,
 #                                                  ai-key-groq, ai-key-groq-spark
-#   bash scripts/monitoring-setup.sh emails        alert email address for each users.conf login
 #   bash scripts/monitoring-setup.sh sync          make the VM sync now and show its log
 #   bash scripts/monitoring-setup.sh logs          the VM's last sync log
 #
@@ -23,8 +22,8 @@ cd "$(dirname "$0")/.." || exit 1
 
 ACTION="${1:-status}"
 DRY_RUN="${DRY_RUN:-0}"
-case "$ACTION" in status|setup|secret|emails|sync|logs) ;; *)
-  die "usage: bash scripts/monitoring-setup.sh status|setup|secret NAME|emails|sync|logs" ;; esac
+case "$ACTION" in status|setup|password|secret|sync|logs) ;; *)
+  die "usage: bash scripts/monitoring-setup.sh status|setup|password|secret NAME|sync|logs" ;; esac
 
 run() {
   if [ "$DRY_RUN" = 1 ]; then info "  would run: az $*"; return 0; fi
@@ -83,6 +82,9 @@ status() {
 setup() {
   local me vm_id pid ws_id kv_id tmp email
   me="$(az ad signed-in-user show --query id -o tsv)" || die "can't read your user"
+  email="${ALERT_EMAIL:-}"
+  [ -n "$email" ] || read -r -p "Your email (alerts go here; you can add people in Grafana later): " email
+  printf '%s' "$email" | grep -Eq '^[^@ ]+@[^@ ]+\.[^@ ]+$' || die "not an email address"
 
   info "1. Resource group $GROUP"
   az group show -n "$GROUP" -o none 2>/dev/null && info "  already there" \
@@ -98,6 +100,11 @@ setup() {
       run role assignment create --assignee-object-id "$me" --assignee-principal-type User \
         --role "Key Vault Secrets Officer" --scope "$kv_id" -o none && info "  you: Key Vault Secrets Officer"
     fi
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do   # the new role takes a minute to work
+      run keyvault secret set --vault-name "$KV" -n admin-email --value "$email" -o none 2>/dev/null \
+        && { info "  saved your email"; break; }
+      sleep 10
+    done
   fi
 
   info "3. VM $VM ($SIZE, ports 80 and 443 only, no SSH)"
@@ -136,9 +143,6 @@ setup() {
   info "5. Alert if the VM itself stops (Azure watches it; ~₹10/month)"
   if az monitor metrics alert show -g "$GROUP" -n "$VM-down" -o none 2>/dev/null; then info "  already there"
   else
-    email="${ALERT_EMAIL:-}"
-    [ -n "$email" ] || read -r -p "  Email for 'monitoring VM is down' alerts: " email
-    printf '%s' "$email" | grep -Eq '^[^@ ]+@[^@ ]+\.[^@ ]+$' || die "not an email address"
     az monitor action-group show -g "$GROUP" -n vm-down -o none 2>/dev/null \
       || run monitor action-group create -g "$GROUP" -n vm-down --short-name vmdown --action email admin "$email" -o none
     run monitor metrics alert create -g "$GROUP" -n "$VM-down" --scopes "$vm_id" \
@@ -151,16 +155,12 @@ setup() {
   info "Done. The VM installs itself (5-10 minutes), then syncs from main every 5 minutes."
   info "Web address: https://$HOST"
   info ""
-  info "Next (each once):"
-  info "  1. GitHub sign-in: github.com > Settings > Developer settings > OAuth Apps > New"
-  info "       Homepage URL:           https://$HOST"
-  info "       Authorization callback: https://$HOST/login/github"
-  info "     then: bash scripts/monitoring-setup.sh secret github-client-id"
-  info "           bash scripts/monitoring-setup.sh secret github-client-secret"
-  info "  2. Alert emails: secret smtp-user, smtp-password (e.g. a Gmail app password), smtp-from,"
-  info "     then: bash scripts/monitoring-setup.sh emails"
-  info "  3. AI keys to check: secret ai-key-<provider>[-<app>], e.g. ai-key-groq-spark"
-  info "  Changes reach the VM within 5 minutes (or: bash scripts/monitoring-setup.sh sync)."
+  info "In about 10 minutes, sign in as admin with: bash scripts/monitoring-setup.sh password"
+  info "Add people, teams and who sees what in Grafana: Administration > Users and access."
+  info ""
+  info "Optional:"
+  info "  - Alert emails: secret smtp-user, smtp-password (e.g. a Gmail app password), smtp-from"
+  info "  - AI keys to check: secret ai-key-<provider>[-<app>], e.g. ai-key-groq-spark"
 }
 
 secret() {
@@ -176,27 +176,17 @@ secret() {
   rm -f "$tmp"
 }
 
-emails() {
-  local logins login e v out="" tmp cur
-  logins="$(awk '!/^[ \t]*#/ && NF >= 2 { print $1 }' monitoring/users.conf)"
-  cur="$(az keyvault secret show --vault-name "$KV" -n alert-emails --query value -o tsv 2>/dev/null || true)"
-  info "Alert email for each person in monitoring/users.conf (Enter keeps the current one, - removes it):"
-  for login in $logins; do
-    e="$(printf '%s\n' "$cur" | awk -F= -v l="$login" 'tolower($1) == tolower(l) { print $2 }')"
-    read -r -p "  $login [${e:-none}]: " v
-    case "${v:-}" in "") ;; -) e="" ;; *) e="$v" ;; esac
-    [ -z "$e" ] || out="$out$login=$e"$'\n'
-  done
-  tmp="$(mktemp)"; chmod 600 "$tmp"; printf '%s' "$out" > "$tmp"
-  run keyvault secret set --vault-name "$KV" -n alert-emails --file "$tmp" --encoding utf-8 -o none && info "saved"
-  rm -f "$tmp"
+password() {
+  az keyvault secret show --vault-name "$KV" -n grafana-admin-password --query value -o tsv 2>/dev/null \
+    || die "not there yet: the VM makes it on its first sync (about 10 minutes after setup)"
 }
+
 
 case "$ACTION" in
   status) status ;;
   setup) setup ;;
   secret) secret "${2:-}" ;;
-  emails) emails ;;
+  password) password ;;
   sync) vm_cmd "systemctl start monitoring-sync.service; journalctl -u monitoring-sync -n 30 --no-pager -o cat" ;;
   logs) vm_cmd "journalctl -u monitoring-sync -n 60 --no-pager -o cat" ;;
 esac

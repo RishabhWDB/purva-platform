@@ -28,12 +28,11 @@ services:
   grafana:
     <<: *defaults
     image: grafana/grafana-oss:13.0.2
-    ports: ["127.0.0.1:3000:3000"]     # for vm/access.py; the world reaches it through caddy
+    ports: ["127.0.0.1:3000:3000"]     # for vm/seed.py; the world reaches it through caddy
     env_file: ${RENDERED}/grafana.env
     environment:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
-      GF_AUTH_GITHUB_CLIENT_ID__FILE: /run/secrets/github-client-id
-      GF_AUTH_GITHUB_CLIENT_SECRET__FILE: /run/secrets/github-client-secret
+      GF_SMTP_PASSWORD__FILE: /run/secrets/smtp-password
       GOMEMLIMIT: 250MiB
     volumes:
       - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
@@ -41,11 +40,10 @@ services:
       - ${RENDERED}/grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
       - ${SECRETS}/grafana-admin-password:/run/secrets/grafana-admin-password:ro
-      - ${SECRETS}/github-client-id:/run/secrets/github-client-id:ro
-      - ${SECRETS}/github-client-secret:/run/secrets/github-client-secret:ro
+      - ${SECRETS}/smtp-password:/run/secrets/smtp-password:ro
       - ${SECRETS}/postgres-reader-password:/run/secrets/postgres-reader-password:ro
     labels: { config-hash: "${HASH_GRAFANA}" }
-    mem_limit: 320m
+    mem_limit: 384m
 
   prometheus:
     <<: *defaults
@@ -63,19 +61,6 @@ services:
     labels: { config-hash: "${HASH_PROMETHEUS}" }
     mem_limit: 256m
 
-  alertmanager:
-    <<: *defaults
-    image: prom/alertmanager:v0.35.1
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.json
-      - --storage.path=/alertmanager
-      - --web.external-url=${PUBLIC_URL}
-    volumes:
-      - ${RENDERED}/alertmanager:/etc/alertmanager:ro
-      - alertmanager-data:/alertmanager
-      - ${SECRETS}/smtp-password:/run/secrets/smtp-password:ro
-    labels: { config-hash: "${HASH_ALERTMANAGER}" }
-    mem_limit: 64m
 
   blackbox:         # pings the always-on apps
     <<: *defaults
@@ -142,5 +127,4 @@ volumes:
   caddy-config:
   grafana-data:
   prometheus-data:
-  alertmanager-data:
   postgres-data:

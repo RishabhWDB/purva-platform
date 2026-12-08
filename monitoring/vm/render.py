@@ -2,9 +2,9 @@
 
   python3 render.py --repo DIR --secrets DIR --out DIR [--site :80] [--public-url http://localhost]
 
-Reads platform.conf, apps/*.conf, monitoring/*.conf and a few secrets (alert
-emails, SMTP login, whether GitHub sign-in is set up). Writes under --out:
-  compose.env, grafana.env, grafana/..., prometheus/..., alertmanager/..., blackbox/...
+Reads platform.conf, apps/*.conf, monitoring/monitoring.conf and the SMTP login.
+Writes under --out: compose.env, grafana.env, grafana/..., prometheus/..., blackbox/...
+(Alert rules, people and folder access live in Grafana; vm/seed.py only sets them up the first time.)
 compose.env carries one hash per service, so only changed services restart.
 """
 import argparse
@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dashboards  # noqa: E402
-from common import apps, conf, users, write  # noqa: E402
+from common import apps, conf, write  # noqa: E402
 
 
 def read_secret(d, name):
@@ -57,8 +57,6 @@ def prometheus(ctx, domain, bb):
                         "labels": {"app": a, "module": module}})
     return {
         "global": {"scrape_interval": "30s", "evaluation_interval": "30s"},
-        "rule_files": ["/etc/prometheus/alerts.json"],
-        "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["alertmanager:9093"]}]}]},
         "scrape_configs": [
             {"job_name": "apps", "metrics_path": "/probe", "scrape_interval": "60s", "scrape_timeout": "20s",
              "static_configs": targets,
@@ -72,150 +70,30 @@ def prometheus(ctx, domain, bb):
             {"job_name": "vm", "static_configs": [{"targets": ["node-exporter:9100"]}]},
             {"job_name": "monitoring", "static_configs": [
                 {"targets": ["localhost:9090"], "labels": {"service": "prometheus"}},
-                {"targets": ["alertmanager:9093"], "labels": {"service": "alertmanager"}},
                 {"targets": ["blackbox:9115"], "labels": {"service": "blackbox"}}]},
         ],
     }
 
 
-def alerts(mon):
-    az_day = float(mon.get("ALERT_AZURE_DAILY_COST", "400"))
-    az_month = float(mon.get("ALERT_AZURE_MONTH_COST", "8000"))
-    every = {"audience": "all"}
-
-    def rule(name, expr, for_, summary, labels, desc=""):
-        r = {"alert": name, "expr": expr, "labels": {"severity": "warning", **labels},
-             "annotations": {"summary": summary}}
-        if for_:
-            r["for"] = for_
-        if desc:
-            r["annotations"]["description"] = desc
-        return r
-
-    return {"groups": [
-        {"name": "apps", "rules": [
-            rule("AppDown", 'probe_success{job="apps"} == 0', "3m", "{{ $labels.app }} is down",
-                 {**every, "severity": "critical"},
-                 "{{ $labels.instance }} has not answered correctly for 3 minutes."),
-            rule("AppSlow", 'avg_over_time(probe_duration_seconds{job="apps"}[10m]) > 5', "10m",
-                 "{{ $labels.app }} is slow ({{ $value | humanizeDuration }} per check)", {}),
-            rule("AppCertificateExpiring", '(probe_ssl_earliest_cert_expiry{job="apps"} - time()) / 86400 < 14',
-                 "1h", "{{ $labels.app }}: HTTPS certificate expires in {{ $value | printf \"%.0f\" }} days", {}),
-        ]},
-        {"name": "ai-keys", "rules": [
-            rule("AIKeyDown", "ai_key_up == 0", "15m",
-                 "AI key {{ $labels.key }} isn't working ({{ $labels.provider }})",
-                 {**every, "severity": "critical"},
-                 "The provider refused the key or didn't answer for 15 minutes; any app using it can't "
-                 "use AI. See ai_key_http_status on the Platform dashboard (401/403 = key revoked or "
-                 "wrong, 402 = out of credit, 0 = provider unreachable)."),
-        ]},
-        {"name": "costs", "rules": [
-            rule("AzureDayCostHigh", f"azure_cost_yesterday > {az_day}", "",
-                 "Azure cost yesterday: {{ $value | printf \"%.0f\" }} {{ $labels.currency }}",
-                 {**every, "app": "platform"},
-                 f"Alert level: {az_day:.0f} (ALERT_AZURE_DAILY_COST in monitoring/monitoring.conf)."),
-            rule("AzureMonthCostHigh", f"azure_cost_month_to_date > {az_month}", "",
-                 "Azure cost this month: {{ $value | printf \"%.0f\" }} {{ $labels.currency }}",
-                 {**every, "app": "platform"},
-                 f"Alert level: {az_month:.0f} (ALERT_AZURE_MONTH_COST in monitoring/monitoring.conf)."),
-            rule("CostDataStale", "time() - azure_cost_last_success_timestamp_seconds > 26 * 3600", "30m",
-                 "Azure cost numbers haven't updated for over a day", {}),
-        ]},
-        {"name": "monitoring", "rules": [
-            rule("ScrapeFailing", 'up{job!="apps"} == 0', "10m", "{{ $labels.job }} ({{ $labels.instance }}) "
-                 "can't be read", {}),
-            rule("DiskFilling", 'node_filesystem_avail_bytes{mountpoint="/"} / '
-                 'node_filesystem_size_bytes{mountpoint="/"} < 0.15', "30m",
-                 "Monitoring VM disk is {{ $value | humanizePercentage }} free", {}),
-            rule("MemoryLow", "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.08", "15m",
-                 "Monitoring VM memory is {{ $value | humanizePercentage }} free", {}),
-        ]},
-    ]}
-
-
-# ---- Alertmanager --------------------------------------------------------------------
-
-def parse_emails(text):
-    """alert-emails secret: one 'login=email' (or 'login email') per line."""
-    out = {}
-    for line in text.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        parts = re.split(r"[=\s]+", line, maxsplit=1)
-        if len(parts) == 2 and "@" in parts[1]:
-            out.setdefault(parts[0].lower(), []).extend(e for e in re.split(r"[,\s]+", parts[1]) if e)
-    return out
-
-
-def alertmanager(mon, ppl, app_names, sec):
-    emails = parse_emails(read_secret(sec, "alert-emails"))
-    user = read_secret(sec, "smtp-user").strip()
-    sender = read_secret(sec, "smtp-from").strip() or user
-    have_smtp = bool(user and sender and read_secret(sec, "smtp-password").strip())
-
-    def addrs(logins):
-        out = []
-        for l in logins:
-            for e in emails.get(l.lower(), []):
-                if e not in out:
-                    out.append(e)
-        return out
-
-    def receiver(name, logins):
-        to = addrs(logins)
-        r = {"name": name}
-        if have_smtp and to:
-            r["email_configs"] = [{"to": ", ".join(to), "send_resolved": True}]
-        return r
-
-    admins, managers = ppl["admin"], ppl["manager"]
-    receivers = [receiver("admin", admins), receiver("everyone", admins + managers)]
-    routes = []
-    for a in app_names:
-        team = [l for l, apps_ in ppl["team"].items() if a in apps_]
-        receivers.append(receiver(f"app-{a}", admins + managers + team))
-        routes.append({"receiver": f"app-{a}", "matchers": ['audience="all"', f'app="{a}"']})
-    routes.append({"receiver": "everyone", "matchers": ['audience="all"']})
-
-    g = {"resolve_timeout": "5m"}
-    if have_smtp:
-        g.update({"smtp_smarthost": mon.get("SMTP_HOST", "smtp.gmail.com:587"), "smtp_from": sender,
-                  "smtp_auth_username": user, "smtp_auth_password_file": "/run/secrets/smtp-password",
-                  "smtp_require_tls": True})
-    return {
-        "global": g,
-        "route": {"receiver": "admin", "group_by": ["alertname", "app"], "group_wait": "30s",
-                  "group_interval": "5m", "repeat_interval": "12h", "routes": routes},
-        "inhibit_rules": [{"source_matchers": ['alertname="AppDown"'], "target_matchers": ['alertname="AppSlow"'],
-                           "equal": ["app"]}],
-        "receivers": receivers,
-    }, have_smtp, emails
-
-
-
 
 # ---- Grafana -------------------------------------------------------------------------
 
-def jmes_list(xs):
-    return "`" + json.dumps(xs) + "`"
-
-
-def grafana_env(ppl, public_url, host, github_on):
-    viewers = ppl["manager"] + [l for l in ppl["team"] if l not in ppl["admin"]]
-    role = (f"contains({jmes_list(ppl['admin'])}, login) && 'Admin' || "
-            f"contains({jmes_list(viewers)}, login) && 'Viewer' || ''")
-    secure = public_url.startswith("https://")
+def grafana_env(public_url, host, sec, mon):
+    user = read_secret(sec, "smtp-user").strip()
+    sender = read_secret(sec, "smtp-from").strip() or user
+    smtp_on = bool(user and read_secret(sec, "smtp-password").strip())
     lines = {
         "GF_SERVER_ROOT_URL": public_url.rstrip("/") + "/",
         "GF_SERVER_DOMAIN": host,
-        "GF_SECURITY_COOKIE_SECURE": str(secure).lower(),
-        "GF_AUTH_GITHUB_ENABLED": str(github_on).lower(),
-        "GF_AUTH_DISABLE_LOGIN_FORM": str(github_on).lower(),
-        "GF_AUTH_GITHUB_ROLE_ATTRIBUTE_PATH": role,
+        "GF_SECURITY_COOKIE_SECURE": str(public_url.startswith("https://")).lower(),
+        "GF_SMTP_ENABLED": str(smtp_on).lower(),
+        "GF_SMTP_HOST": mon.get("SMTP_HOST", "smtp.gmail.com:587"),
+        "GF_SMTP_USER": user,
+        "GF_SMTP_FROM_ADDRESS": sender,
+        "GF_SMTP_FROM_NAME": "Monitoring",
+        "GF_SMTP_STARTTLS_POLICY": "MandatoryStartTLS",
     }
-    return "".join(f"{k}={v}\n" for k, v in lines.items())
+    return "".join(f"{k}={v}\n" for k, v in lines.items()), smtp_on
 
 
 def grafana_provisioning(ctx, cost_db):
@@ -273,13 +151,6 @@ def main():
     plat = conf(os.path.join(repo, "platform.conf"))
     mon = conf(os.path.join(mdir, "monitoring.conf"))
     app_confs = apps(repo)
-    ppl = users(os.path.join(mdir, "users.conf"))
-    for login, names in ppl["team"].items():
-        for n in names:
-            if n not in app_confs:
-                sys.exit(f"users.conf: {login}: no app called {n!r} (apps/{n}.conf)")
-    if not ppl["admin"]:
-        sys.exit("users.conf: needs at least one admin")
 
     region = plat["LOCATION"]
     host = f"{mon['DNS_LABEL']}.{region}.cloudapp.azure.com"
@@ -297,19 +168,15 @@ def main():
                          mon.get("COST_CURRENCY_UNIT", "currencyINR"), key_apps)
 
     # Rebuild the generated folders from scratch so removed apps disappear.
-    for d in ("grafana", "prometheus", "alertmanager", "blackbox"):
+    for d in ("grafana", "prometheus", "blackbox"):
         shutil.rmtree(os.path.join(out, d), ignore_errors=True)
     os.makedirs(out, exist_ok=True)
 
     bb = blackbox(ctx)
     write(f"{out}/blackbox/blackbox.json", jdump(bb))
     write(f"{out}/prometheus/prometheus.json", jdump(prometheus(ctx, mon["APPS_DOMAIN"], bb)))
-    write(f"{out}/prometheus/alerts.json", jdump(alerts(mon)))
-    am, have_smtp, emails = alertmanager(mon, ppl, list(app_confs), sec)
-    write(f"{out}/alertmanager/alertmanager.json", jdump(am))
-
-    github_on = bool(read_secret(sec, "github-client-id").strip() and read_secret(sec, "github-client-secret").strip())
-    write(f"{out}/grafana.env", grafana_env(ppl, public_url, host, github_on))
+    genv, smtp_on = grafana_env(public_url, host, sec, mon)
+    write(f"{out}/grafana.env", genv)
     ds, dprov = grafana_provisioning(ctx, "costs")
     write(f"{out}/grafana/provisioning/datasources/datasources.yaml", jdump(ds))
     write(f"{out}/grafana/provisioning/dashboards/dashboards.yaml", jdump(dprov))
@@ -322,9 +189,8 @@ def main():
     hashes = {
         "CADDY": tree_hash(f"{mdir}/caddy"),
         "GRAFANA": tree_hash(f"{mdir}/grafana", f"{out}/grafana.env", f"{out}/grafana/provisioning",
-                             f"{sec}/grafana-admin-password", f"{sec}/github-client-id", f"{sec}/github-client-secret"),
+                             f"{sec}/grafana-admin-password", f"{sec}/smtp-password"),
         "PROMETHEUS": tree_hash(f"{out}/prometheus"),
-        "ALERTMANAGER": tree_hash(f"{out}/alertmanager", f"{sec}/smtp-password"),
         "BLACKBOX": tree_hash(f"{out}/blackbox"),
         "COLLECTOR": tree_hash(f"{mdir}/collector", f"{sec}/ai-keys.json"),
     }
@@ -336,11 +202,8 @@ def main():
     write(f"{out}/compose.env", "".join(f"{k}={v}\n" for k, v in env.items()))
 
     # A short report for the sync log.
-    no_email = [l for l in ppl["admin"] + ppl["manager"] + list(ppl["team"]) if l.lower() not in emails]
     print(f"rendered: {len(app_confs)} apps, {len(ctx.always_on())} pinged ({', '.join(ctx.always_on())}); "
-          f"AI keys checked: {len(ai_keys)}; GitHub sign-in: {'on' if github_on else 'off'}; "
-          f"alert email: {'on' if have_smtp else 'off (no SMTP secrets)'}"
-          + (f"; no email address for: {', '.join(no_email)}" if no_email and have_smtp else ""))
+          f"AI keys checked: {len(ai_keys)}; alert email: {'on' if smtp_on else 'off (no SMTP secrets)'}")
 
 
 if __name__ == "__main__":

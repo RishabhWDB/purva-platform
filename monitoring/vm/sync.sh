@@ -4,7 +4,8 @@
 #   2. install this folder's systemd units if they changed
 #   3. Key Vault -> secret files (keyvault.py), settings -> config files (render.py)
 #   4. docker compose up: restarts only the services whose settings changed
-#   5. Grafana teams and folder permissions from users.conf (access.py)
+#   5. first-time Grafana teams, folder access and alert rules (seed.py; after
+#      that, people and access are managed in Grafana itself)
 # Log: journalctl -u monitoring-sync
 set -euo pipefail
 
@@ -46,7 +47,7 @@ main() {
   fi
   printf '%s\n' "$out" | grep -E "Recreate|Creat|Start|Pull|Built|Remov" | grep -v "Running" || true
 
-  python3 "$m/vm/access.py" --repo "$repo" --secrets "$state/secrets"
+  python3 "$m/vm/seed.py" --repo "$repo" --secrets "$state/secrets" --state "$state/seeded.json"
   docker image prune -f >/dev/null 2>&1 || true
 }
 

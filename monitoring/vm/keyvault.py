@@ -5,7 +5,7 @@
 
 Makes the passwords the stack invents itself if the vault doesn't have them yet
 and saves them there, so a rebuilt VM gets the same ones. Secrets people set
-(GitHub sign-in, SMTP, alert emails, ai-key-* provider keys to check) are read if
+(SMTP login for alert emails, ai-key-* provider keys to check) are read if
 present and left empty if not. Writes one file per secret (mode 444 in a 700
 folder: containers run as other users), plus ai-keys.json with every ai-key-*.
 """
@@ -21,8 +21,7 @@ from common import http, msi_token, write  # noqa: E402
 
 KV_API = "api-version=7.4"
 GENERATED = ["grafana-admin-password", "postgres-password", "postgres-reader-password"]
-PEOPLE_SET = ["github-client-id", "github-client-secret", "smtp-user", "smtp-password", "smtp-from",
-              "alert-emails"]
+PEOPLE_SET = ["smtp-user", "smtp-password", "smtp-from", "admin-email"]
 
 
 class Vault:
@@ -99,7 +98,7 @@ def main():
             values[name] = ""
 
     for name, v in values.items():
-        if write(os.path.join(a.out, name), v.strip() if name != "alert-emails" else v, 0o444):
+        if write(os.path.join(a.out, name), v.strip(), 0o444):
             changed.append(name)
 
     # Secrets removed from the vault disappear here too.
