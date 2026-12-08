@@ -1,8 +1,9 @@
 """Azure costs, and whether each AI provider key still works.
 
 Costs, every few hours: ask the Cost Management API for the daily cost of every resource
-group and service since the start of last month, and replace those days in the
-`costs` table (Azure keeps revising recent days). Signs in with the VM's managed
+group and service since the start of last month, and replace those days in
+/data/costs.csv (Azure keeps revising recent days). Postgres reads that file as
+the `costs` table (file_fdw; set up by vm/sync.sh), so this needs no packages. Signs in with the VM's managed
 identity (needs Cost Management Reader on the subscription); nothing is stored.
 
 Serves on :9100/metrics:
@@ -17,6 +18,7 @@ AI keys, every 5 minutes: one free "list models" (or "about this key") call per
 key, read from /run/secrets/ai-keys.json ({"ai-key-groq-spark": "..."}). Nothing
 is sent to the model and no usage is counted.
 """
+import csv
 import datetime as dt
 import json
 import os
@@ -27,8 +29,6 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import psycopg
-
 SUB = os.environ["SUBSCRIPTION_ID"]
 MGMT = os.environ.get("AZURE_MGMT_URL", "https://management.azure.com").rstrip("/")
 IMDS = os.environ.get("IMDS_URL", "http://169.254.169.254").rstrip("/")
@@ -37,6 +37,8 @@ KEY_EVERY = float(os.environ.get("KEY_EVERY_MINUTES", "5")) * 60
 KEYS_FILE = os.environ.get("AI_KEYS_FILE", "/run/secrets/ai-keys.json")
 APPS = set(filter(None, os.environ.get("APPS", "").split(",")))
 API = "2023-11-01"
+COSTS_CSV = os.environ.get("COSTS_CSV", "/data/costs.csv")
+COLUMNS = ["day", "resource_group", "service", "cost", "currency"]
 
 # provider -> (url, how the key is sent)
 PROVIDERS = {
@@ -125,28 +127,34 @@ def query(start, end):
     return rows
 
 
-def conninfo():
-    with open(os.environ["PGPASSFILE_RAW"]) as f:
-        pw = f.read().strip()
-    return psycopg.conninfo.make_conninfo(host=os.environ.get("PGHOST", "postgres"),
-                                          dbname=os.environ.get("PGDATABASE", "costs"),
-                                          user=os.environ.get("PGUSER", "postgres"), password=pw)
+def load():
+    """Rows already in the CSV, as (day, resource_group, service, cost, currency)."""
+    try:
+        with open(COSTS_CSV, newline="") as f:
+            return [(dt.date.fromisoformat(r["day"]), r["resource_group"], r["service"],
+                     float(r["cost"]), r["currency"]) for r in csv.DictReader(f)]
+    except FileNotFoundError:
+        return []
 
 
 def save(rows, start, end):
-    with psycopg.connect(conninfo()) as db, db.cursor() as cur:
-        cur.execute("""CREATE TABLE IF NOT EXISTS costs (
-                         day date NOT NULL, resource_group text NOT NULL, service text NOT NULL,
-                         cost double precision NOT NULL, currency text NOT NULL DEFAULT '',
-                         PRIMARY KEY (day, resource_group, service))""")
-        cur.execute("GRANT SELECT ON costs TO grafana_reader")
-        cur.execute("DELETE FROM costs WHERE day BETWEEN %s AND %s", (start, end))
-        merged = {}
-        for d, g, s, c, cur_ in rows:
-            k = (d, g, s)
-            merged[k] = (merged.get(k, (0.0, cur_))[0] + c, cur_)
-        cur.executemany("INSERT INTO costs (day, resource_group, service, cost, currency) VALUES (%s,%s,%s,%s,%s)",
-                        [(d, g, s, c, cu) for (d, g, s), (c, cu) in merged.items()])
+    """Replace start..end in the CSV with rows (summed per day/group/service); keep the rest."""
+    merged = {}
+    for d, g, s, c, cu in load():
+        if not start <= d <= end:
+            merged[(d, g, s)] = (c, cu)
+    for d, g, s, c, cu in rows:
+        k = (d, g, s)
+        prev = merged.get(k, (0.0, cu))[0] if start <= d <= end else 0.0
+        merged[k] = (prev + c, cu)
+    tmp = COSTS_CSV + ".tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        for (d, g, s), (c, cu) in sorted(merged.items()):
+            w.writerow([d.isoformat(), g, s, repr(c), cu])
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, COSTS_CSV)
 
 
 def numbers(rows, today):
@@ -270,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if not os.path.exists(COSTS_CSV):
+        save([], dt.date.min, dt.date.min)  # an empty table until the first fetch
     threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 9100), Handler).serve_forever, daemon=True).start()
     threading.Thread(target=key_loop, daemon=True).start()
     while True:

@@ -84,7 +84,7 @@ services:
     mem_limit: 64m
 
 
-  postgres:         # daily Azure costs (written by collector, read by Grafana)
+  postgres:         # daily Azure costs: reads the collector's CSV as a table (postgres/costs.sql)
     <<: *defaults
     image: postgres:18.7-alpine
     environment:
@@ -95,6 +95,7 @@ services:
       - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
       - ${SECRETS}/postgres-password:/run/secrets/postgres-password:ro
       - ${SECRETS}/postgres-reader-password:/run/secrets/postgres-reader-password:ro
+      - costs-data:/costs:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "costs"]
       interval: 10s
@@ -103,21 +104,17 @@ services:
 
   collector:        # Azure costs every 6 hours, AI provider keys every 5 minutes
     <<: *defaults
-    build: ./collector
-    image: monitoring/collector:local
-    depends_on:
-      postgres: { condition: service_healthy }
+    image: python:3.13-slim   # standard library only: nothing to install or build
+    command: ["python", "-u", "/app/collector.py"]
     environment:
       SUBSCRIPTION_ID: ${SUBSCRIPTION_ID}
       APPS: ${APPS}
-      PGHOST: postgres
-      PGDATABASE: costs
-      PGUSER: postgres
-      PGPASSFILE_RAW: /run/secrets/postgres-password
+      COSTS_CSV: /data/costs.csv
       AZURE_MGMT_URL: ${AZURE_MGMT_URL:-https://management.azure.com}
       IMDS_URL: ${IMDS_URL:-http://169.254.169.254}
     volumes:
-      - ${SECRETS}/postgres-password:/run/secrets/postgres-password:ro
+      - ./collector/collector.py:/app/collector.py:ro
+      - costs-data:/data
       - ${SECRETS}/ai-keys.json:/run/secrets/ai-keys.json:ro
     labels: { config-hash: "${HASH_COLLECTOR}" }
     mem_limit: 96m
@@ -128,3 +125,4 @@ volumes:
   grafana-data:
   prometheus-data:
   postgres-data:
+  costs-data:

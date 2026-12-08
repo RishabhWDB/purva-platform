@@ -4,6 +4,7 @@
 #   2. install this folder's systemd units if they changed
 #   3. Key Vault -> secret files (keyvault.py), settings -> config files (render.py)
 #   4. docker compose up: restarts only the services whose settings changed
+#      (all stock images: nothing is built on the VM), then postgres/costs.sql
 #   5. first-time Grafana teams, folder access and alert rules (seed.py; after
 #      that, people and access are managed in Grafana itself)
 # Log: journalctl -u monitoring-sync
@@ -40,25 +41,22 @@ main() {
   python3 "$m/vm/render.py" --repo "$repo" --secrets "$state/secrets" --out "$state/rendered"
 
   local dc=(docker compose -f "$m/compose.yaml" --env-file "$state/rendered/compose.env")
-  local services=() failed=0
-  # Build first: if a build fails (say a download times out), start everything else
-  # anyway and try the build again next sync.
-  if ! out="$("${dc[@]}" build --quiet 2>&1)"; then
-    printf '%s\n' "$out" | tail -n 15
-    echo "build failed; starting the rest, retrying in 5 minutes"
-    failed=1
-    mapfile -t services < <("${dc[@]}" config --services | grep -vx collector)
-  fi
-  if ! out="$("${dc[@]}" up -d --no-build --remove-orphans --quiet-pull "${services[@]}" 2>&1)"; then
+  if ! out="$("${dc[@]}" up -d --remove-orphans --quiet-pull 2>&1)"; then
     printf '%s\n' "$out"
     echo "docker compose up failed"
     return 1
   fi
-  printf '%s\n' "$out" | grep -E "Recreate|Creat|Start|Pull|Built|Remov" | grep -v "Running" || true
+  printf '%s\n' "$out" | grep -E "Recreate|Creat|Start|Pull|Remov" | grep -v "Running" || true
+
+  # Postgres reads the collector's CSV as the costs table (once it is ready).
+  for _ in $(seq 30); do
+    "${dc[@]}" exec -T postgres pg_isready -q -U postgres -d costs && break
+    sleep 2
+  done
+  "${dc[@]}" exec -T postgres psql -q -v ON_ERROR_STOP=1 -U postgres -d costs < "$m/postgres/costs.sql"
 
   python3 "$m/vm/seed.py" --repo "$repo" --secrets "$state/secrets" --state "$state/seeded.json"
   docker image prune -f >/dev/null 2>&1 || true
-  return "$failed"
 }
 
 main "$@"

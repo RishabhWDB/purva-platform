@@ -83,8 +83,8 @@ All in Docker (`compose.yaml`), about 400 MB of the VM's 1 GB plus 2 GB swap:
 | grafana | dashboards, users, alerts and alert emails |
 | prometheus | stores the up/down, key and cost numbers (400 days) |
 | blackbox | pings the apps |
-| collector | Azure costs into postgres; AI key checks (`collector/collector.py`) |
-| postgres | daily costs, for the cost charts |
+| collector | Azure costs into a CSV file; AI key checks (`collector/collector.py`, plain Python, nothing installed) |
+| postgres | reads that CSV as the `costs` table for the cost charts (`postgres/costs.sql`) |
 | node-exporter | the VM's own CPU, memory and disk |
 
 The VM has no SSH port. Its passwords come from its Key Vault. Its own identity can
@@ -121,7 +121,8 @@ read-only role assignments on the subscription and the log workspace, in IAM).
 ```bash
 python3 monitoring/vm/keyvault.py --repo . --out /tmp/mon/secrets --local
 python3 monitoring/vm/render.py --repo . --secrets /tmp/mon/secrets --out /tmp/mon/rendered --site :80 --public-url http://localhost
-docker compose -f monitoring/compose.yaml --env-file /tmp/mon/rendered/compose.env up -d --build
+docker compose -f monitoring/compose.yaml --env-file /tmp/mon/rendered/compose.env up -d
+docker compose -f monitoring/compose.yaml --env-file /tmp/mon/rendered/compose.env exec -T postgres psql -U postgres -d costs < monitoring/postgres/costs.sql
 python3 monitoring/vm/seed.py --repo . --secrets /tmp/mon/secrets --state /tmp/mon/seeded.json
 ```
 
