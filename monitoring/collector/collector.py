@@ -22,7 +22,8 @@ AI spend, where the provider reports it (OpenRouter: per key; DeepInfra: per
 account, needs a key with billing:read): each key's spend so far this month, in
 USD, kept per day in /data/api-costs.csv with that day's USD->INR rate. Postgres
 turns it into a daily cost (api_costs_daily). Groq and Gemini have no spend API
-and are counted as free.
+and are counted as free. Azure AI Foundry is billed through Azure, so its cost is
+already in the Azure cost data (the dashboards count it as AI APIs).
 """
 import csv
 import datetime as dt
@@ -60,6 +61,8 @@ PROVIDERS = {
     "mistral": ("https://api.mistral.ai/v1/models", "bearer"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
     "anthropic": ("https://api.anthropic.com/v1/models?limit=1", "x-api-key"),
+    # Azure AI Foundry / Azure OpenAI: the address comes from ai-endpoint-azure[-<app>].
+    "azure": ("/openai/models?api-version=2024-10-21", "api-key"),
 }
 
 METRICS = {"text": "", "ok": 0.0, "keys": ""}
@@ -234,9 +237,15 @@ def get(url, h):
         return 0, b""
 
 
-def check_key(provider, key):
+def check_key(provider, key, endpoint=""):
     """(HTTP status the provider gives this key, body)."""
-    return get(PROVIDERS[provider][0], headers(provider, key))
+    url = PROVIDERS[provider][0]
+    if provider == "azure":
+        host = urllib.parse.urlsplit(endpoint.strip()).netloc
+        if not host:
+            return 0, b""
+        url = f"https://{host}{url}"
+    return get(url, headers(provider, key))
 
 
 # ---- AI spend --------------------------------------------------------------------------
@@ -313,15 +322,18 @@ def check_keys():
     up_lines, code_lines, spend = [], [], {}
     want_spend = time.time() - SPEND_LAST[0] >= SPEND_EVERY
     for name, key in sorted(keys.items()):
-        if not key.strip():
+        if not name.startswith("ai-key-") or not key.strip():
             continue
         provider, app = key_labels(name)
         if provider not in PROVIDERS:
             log(f"{name}: don't know how to check provider {provider!r}")
             continue
-        code, body = check_key(provider, key.strip())
+        endpoint = keys.get("ai-endpoint-" + name[len("ai-key-"):], "")
+        if provider == "azure" and not endpoint:
+            log(f"{name}: add the secret ai-endpoint-{name[len('ai-key-'):]} (the resource's endpoint)")
+        code, body = check_key(provider, key.strip(), endpoint)
         if code != 200:
-            code, body = check_key(provider, key.strip())  # one retry before calling it down
+            code, body = check_key(provider, key.strip(), endpoint)  # one retry before calling it down
         # 429 = rate limited: the key itself works.
         up = 1 if code in (200, 429) else 0
         lab = f'key="{esc(name)}",provider="{esc(provider)}",app="{esc(app)}"'

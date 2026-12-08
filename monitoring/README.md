@@ -36,7 +36,8 @@ That's it. Optional, any time:
   `secret smtp-password` (the app password), `secret smtp-from` (the address again).
 - **AI keys to check:** `secret ai-key-<provider>` or `secret ai-key-<provider>-<app>`, e.g.
   `secret ai-key-groq-spark`. Providers: groq, openrouter, deepinfra, openai, gemini,
-  anthropic, mistral. An empty value deletes it.
+  anthropic, mistral, azure (Azure AI Foundry / Azure OpenAI: also save the resource's
+  endpoint as `ai-endpoint-azure-<app>`). An empty value deletes it.
 
 `bash scripts/monitoring-setup.sh status` shows what's there; `sync` makes the VM apply
 changes now; `logs` shows its last syncs.

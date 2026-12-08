@@ -7,7 +7,8 @@ Makes the passwords the stack invents itself if the vault doesn't have them yet
 and saves them there, so a rebuilt VM gets the same ones. Secrets people set
 (SMTP login for alert emails, ai-key-* provider keys to check) are read if
 present and left empty if not. Writes one file per secret (mode 444 in a 700
-folder: containers run as other users), plus ai-keys.json with every ai-key-*.
+folder: containers run as other users), plus ai-keys.json with every ai-key-* (and
+ai-endpoint-*, the address some providers need, e.g. Azure AI Foundry).
 """
 import argparse
 import json
@@ -64,6 +65,8 @@ class Local:
         pass
 
 
+AI_PREFIXES = ("ai-key-", "ai-endpoint-")
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -79,7 +82,7 @@ def main():
     have = set(vault.names())
 
     generated = GENERATED
-    wanted = generated + PEOPLE_SET + sorted(n for n in have if n.startswith("ai-key-"))
+    wanted = generated + PEOPLE_SET + sorted(n for n in have if n.startswith(AI_PREFIXES))
 
     values, changed = {}, []
     for name in wanted:
@@ -103,10 +106,10 @@ def main():
 
     # Secrets removed from the vault disappear here too.
     for f in os.listdir(a.out):
-        if f.startswith("ai-key-") and f not in values:
+        if f.startswith(AI_PREFIXES) and f not in values:
             os.remove(os.path.join(a.out, f))
             changed.append(f"{f} (removed)")
-    keys = {n: v.strip() for n, v in values.items() if n.startswith("ai-key-") and v.strip()}
+    keys = {n: v.strip() for n, v in values.items() if n.startswith(AI_PREFIXES) and v.strip()}
     if write(os.path.join(a.out, "ai-keys.json"), json.dumps(keys, sort_keys=True), 0o444):
         changed.append("ai-keys.json")
     if changed:

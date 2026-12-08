@@ -173,7 +173,7 @@ def main():
           f"/providers/Microsoft.OperationalInsights/workspaces/{mon['LOG_WORKSPACE']}")
     try:
         with open(f"{sec}/ai-keys.json") as f:
-            ai_keys = json.load(f)
+            ai_keys = {k: v for k, v in json.load(f).items() if k.startswith("ai-key-")}
     except (FileNotFoundError, ValueError):
         ai_keys = {}
     key_apps = [x for x in app_confs if any(k.endswith("-" + x) for k in ai_keys)]

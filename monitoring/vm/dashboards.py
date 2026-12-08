@@ -239,6 +239,9 @@ def costs(ctx):
 
 
 SHARED = "shared (platform)"
+# Azure cost lines that are AI model use (billed through Azure, not a separate provider).
+AZURE_AI_SERVICES = ("(service ILIKE '%openai%' OR service ILIKE '%foundry%' OR service ILIKE '%cognitive%' "
+                     "OR service ILIKE '%ai services%')")
 
 
 def coloured(p, overrides):
@@ -252,8 +255,11 @@ def by_project(ctx):
     names = ", ".join("'" + a.replace("'", "''") + "'" for a in sorted(ctx.apps)) or "''"
     rng = "day BETWEEN $__timeFrom()::date AND $__timeTo()::date"
     proj = lambda col: f"CASE WHEN {col} IN ({names}) THEN {col} ELSE '{SHARED}' END"
-    combined = (f"SELECT {proj('resource_group')} AS project, day, cost AS azure, 0::float8 AS api FROM costs "
-                f"WHERE {rng} UNION ALL SELECT {proj('app')}, day, 0, cost FROM api_costs_daily WHERE {rng}")
+    # Azure-billed AI (AI Foundry, Azure OpenAI) is in the Azure cost data; count it as AI APIs.
+    ai = AZURE_AI_SERVICES
+    combined = (f"SELECT {proj('resource_group')} AS project, day, CASE WHEN {ai} THEN 0 ELSE cost END AS azure, "
+                f"CASE WHEN {ai} THEN cost ELSE 0 END AS api FROM costs WHERE {rng} "
+                f"UNION ALL SELECT {proj('app')}, day, 0, cost FROM api_costs_daily WHERE {rng}")
     projects = (" UNION ".join(f"SELECT '{a}' AS project" for a in sorted(ctx.apps))
                 + f" UNION SELECT '{SHARED}'")
     total_sql = (f"WITH c AS ({combined}), p AS ({projects}) "
@@ -273,8 +279,9 @@ def by_project(ctx):
                                                              "fixedColor": colours[i % len(colours)]}}]}
                    for i, n in enumerate(names_all)]
     split = panel("barchart", "Per project: Azure + AI APIs (selected time range)", [pg(bar_sql, "table")],
-                  w=14, h=12, desc="Largest first. Azure: the project's resource group. AI APIs: OpenRouter and "
-                  "DeepInfra spend at that day's USD to INR rate; Groq and Gemini are free tiers (0). "
+                  w=14, h=12, desc="Largest first. Azure: the project's resource group. AI APIs: Azure AI Foundry / "
+                  "Azure OpenAI (from the Azure bill), plus OpenRouter and DeepInfra spend at that day's USD to INR "
+                  "rate; Groq and Gemini are free tiers (0). "
                   f"'{SHARED}': resource groups and keys that belong to no single app.",
                   defaults={**money, "color": {"mode": "palette-classic"}, "min": 0,
                             "custom": {"fillOpacity": 85, "lineWidth": 0, "axisPlacement": "auto"}},
@@ -307,10 +314,14 @@ def by_project(ctx):
                    f"FROM ({combined}) c GROUP BY 1, 2 ORDER BY 1")],
                unit=u, w=24, h=10, bars=True, stack=True), per_project),
         series("AI APIs per day, by project",
-               [pg(f"SELECT day::timestamptz AS time, {proj('app')} || ' (' || provider || ')' AS metric, "
-                   f"sum(cost) AS value FROM api_costs_daily WHERE {rng} GROUP BY 1, 2 ORDER BY 1")],
+               [pg(f"SELECT day::timestamptz AS time, metric, sum(cost) AS value FROM ("
+                   f"SELECT day, {proj('app')} || ' (' || provider || ')' AS metric, cost FROM api_costs_daily "
+                   f"WHERE {rng} UNION ALL SELECT day, {proj('resource_group')} || ' (azure ai)', cost "
+                   f"FROM costs WHERE {rng} AND {ai}) x GROUP BY 1, 2 ORDER BY 1")],
                unit=u, w=24, h=8, bars=True, stack=True),
         text("About these numbers",
+             "Azure AI Foundry and Azure OpenAI are billed through Azure, so they come from the Azure bill "
+             "and count as AI APIs, under the resource group that holds the AI resource. "
              "Azure costs come from Azure Cost Management (refreshed every 6 hours; a day can take up to a "
              "day to fill in). AI API costs are read every 30 minutes from OpenRouter (per key) and DeepInfra "
              "(per account; the key needs billing:read), in USD, converted to INR at that day's rate. "
