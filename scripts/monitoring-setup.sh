@@ -86,6 +86,23 @@ setup() {
   [ -n "$email" ] || read -r -p "Your email (alerts go here; you can add people in Grafana later): " email
   printf '%s' "$email" | grep -Eq '^[^@ ]+@[^@ ]+\.[^@ ]+$' || die "not an email address"
 
+  info "0. Azure services this needs (a free, one-time switch per subscription)"
+  local ns state waited
+  for ns in Microsoft.KeyVault Microsoft.Compute Microsoft.Network Microsoft.Insights Microsoft.CostManagement; do
+    state="$(az provider show -n "$ns" --query registrationState -o tsv 2>/dev/null)"
+    [ "$state" = Registered ] && continue
+    info "  turning on $ns"
+    run provider register -n "$ns" -o none || die "can't register $ns"
+  done
+  [ "$DRY_RUN" = 1 ] || for ns in Microsoft.KeyVault Microsoft.Compute Microsoft.Network Microsoft.Insights Microsoft.CostManagement; do
+    waited=0
+    until [ "$(az provider show -n "$ns" --query registrationState -o tsv 2>/dev/null)" = Registered ]; do
+      [ "$waited" -ge 600 ] && die "$ns is still registering; wait a few minutes and run setup again"
+      [ "$waited" = 0 ] && info "  waiting for $ns (usually 1-3 minutes)"
+      sleep 15; waited=$((waited + 15))
+    done
+  done
+
   info "1. Resource group $GROUP"
   az group show -n "$GROUP" -o none 2>/dev/null && info "  already there" \
     || run group create -n "$GROUP" -l "$P_LOCATION" --tags purpose=monitoring -o none || die "group"
