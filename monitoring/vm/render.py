@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -137,6 +136,20 @@ def tree_hash(*paths):
     return h.hexdigest()[:16]
 
 
+def prune(out, dirs, keep):
+    """Delete files (and then empty folders) under out/<dirs> that aren't in keep,
+    e.g. the dashboard of a removed app. The folders in dirs themselves stay."""
+    for d in dirs:
+        top = os.path.join(out, d)
+        for root, subdirs, names in os.walk(top, topdown=False):
+            for n in names:
+                rel = os.path.relpath(os.path.join(root, n), out)
+                if rel not in keep:
+                    os.remove(os.path.join(root, n))
+            if root != top and not os.listdir(root) and not root.endswith(("alerting", "plugins")):
+                os.rmdir(root)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -167,29 +180,30 @@ def main():
     ctx = dashboards.Ctx(plat["SUBSCRIPTION_ID"], region, ws, app_confs,
                          mon.get("COST_CURRENCY_UNIT", "prefix:₹"), key_apps)
 
-    # Rebuild the generated folders from scratch so removed apps disappear.
-    for d in ("grafana", "prometheus", "blackbox"):
-        shutil.rmtree(os.path.join(out, d), ignore_errors=True)
-    os.makedirs(out, exist_ok=True)
-
+    # Files are updated in place, never by replacing a folder: a running container keeps
+    # seeing the folder it started with, so a replaced folder would never reach it.
+    files = {}
     bb = blackbox(ctx)
-    write(f"{out}/blackbox/blackbox.json", jdump(bb))
-    write(f"{out}/prometheus/prometheus.json", jdump(prometheus(ctx, mon["APPS_DOMAIN"], bb)))
-    genv, smtp_on = grafana_env(public_url, host, sec, mon)
-    write(f"{out}/grafana.env", genv)
+    files["blackbox/blackbox.json"] = jdump(bb)
+    files["prometheus/prometheus.json"] = jdump(prometheus(ctx, mon["APPS_DOMAIN"], bb))
     ds, dprov = grafana_provisioning(ctx, "costs")
-    write(f"{out}/grafana/provisioning/datasources/datasources.yaml", jdump(ds))
-    write(f"{out}/grafana/provisioning/dashboards/dashboards.yaml", jdump(dprov))
+    files["grafana/provisioning/datasources/datasources.yaml"] = jdump(ds)
+    files["grafana/provisioning/dashboards/dashboards.yaml"] = jdump(dprov)
+    for folder, boards in dashboards.build(ctx).items():
+        for name, dash in boards.items():
+            files[f"grafana/dashboards/{folder}/{name}"] = jdump(dash)
+    for rel, body in files.items():
+        write(f"{out}/{rel}", body)
     for d in ("alerting", "plugins"):
         os.makedirs(f"{out}/grafana/provisioning/{d}", exist_ok=True)
-    for folder, files in dashboards.build(ctx).items():
-        for name, dash in files.items():
-            write(f"{out}/grafana/dashboards/{folder}/{name}", jdump(dash))
+    prune(out, ("blackbox", "prometheus", "grafana/provisioning", "grafana/dashboards"), files)
+    genv, smtp_on = grafana_env(public_url, host, sec, mon)
+    write(f"{out}/grafana.env", genv)
 
     hashes = {
         "CADDY": tree_hash(f"{mdir}/caddy"),
         "GRAFANA": tree_hash(f"{mdir}/grafana", f"{out}/grafana.env", f"{out}/grafana/provisioning",
-                             f"{sec}/grafana-admin-password", f"{sec}/smtp-password"),
+                             f"{out}/grafana/dashboards", f"{sec}/grafana-admin-password", f"{sec}/smtp-password"),
         "PROMETHEUS": tree_hash(f"{out}/prometheus"),
         "BLACKBOX": tree_hash(f"{out}/blackbox"),
         "COLLECTOR": tree_hash(f"{mdir}/collector", f"{sec}/ai-keys.json"),
