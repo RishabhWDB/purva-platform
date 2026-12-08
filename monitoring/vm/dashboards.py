@@ -433,6 +433,33 @@ def platform(ctx):
     return board("platform", "Platform (admin)", items, tags=["admin"], variables=[app_var, search])
 
 
+def dash_list(title, w=12, h=8, search=False, starred=False, recent=False):
+    """Grafana's own dashboard list: shows only what the person viewing it may open."""
+    return panel("dashlist", title, [], w, h, options={
+        "showSearch": search, "showStarred": starred, "showRecentlyViewed": recent,
+        "showHeadings": False, "showFolderNames": True, "maxItems": 100, "query": "", "tags": [],
+        "includeVars": False, "keepTime": False})
+
+
+def home(ctx):
+    """Everyone's home page (grafana.ini default_home_dashboard_path). Not in any folder."""
+    guide = (
+        "**Overview** (managers): **Status** (apps up, AI keys, firing alerts), **Costs by project** and "
+        "**Azure costs**.  \n"
+        "**One folder per app** (that app's team): health, AI keys, cost and logs.  \n"
+        "**Platform** (admins): the monitoring VM and all logs.  \n"
+        "*Admins: people and teams in Administration → Users and access; who sees a folder in "
+        "Dashboards → the folder → Manage permissions.*")
+    items = [
+        text("Monitoring", guide, h=5),
+        dash_list("Your dashboards", w=8, h=14, search=True),
+        dash_list("Recently viewed", w=8, h=14, recent=True),
+        dash_list("Starred (click ☆ on any dashboard)", w=8, h=14, starred=True),
+        alert_list("Firing now (alerts you can see)", h=7),
+    ]
+    return board("home", "Home", items, time="now-24h", refresh="1m")
+
+
 def build(ctx):
     """{folder: {file_name: dashboard}}"""
     out = {"Overview": {"status.json": status(ctx), "costs.json": costs(ctx),

@@ -192,18 +192,19 @@ def main():
     for folder, boards in dashboards.build(ctx).items():
         for name, dash in boards.items():
             files[f"grafana/dashboards/{folder}/{name}"] = jdump(dash)
+    files["grafana/home/home.json"] = jdump(dashboards.home(ctx))
     for rel, body in files.items():
         write(f"{out}/{rel}", body)
     for d in ("alerting", "plugins"):
         os.makedirs(f"{out}/grafana/provisioning/{d}", exist_ok=True)
-    prune(out, ("blackbox", "prometheus", "grafana/provisioning", "grafana/dashboards"), files)
+    prune(out, ("blackbox", "prometheus", "grafana/provisioning", "grafana/dashboards", "grafana/home"), files)
     genv, smtp_on = grafana_env(public_url, host, sec, mon)
     write(f"{out}/grafana.env", genv)
 
     hashes = {
         "CADDY": tree_hash(f"{mdir}/caddy"),
         "GRAFANA": tree_hash(f"{mdir}/grafana", f"{out}/grafana.env", f"{out}/grafana/provisioning",
-                             f"{out}/grafana/dashboards", f"{sec}/grafana-admin-password", f"{sec}/smtp-password"),
+                             f"{out}/grafana/dashboards", f"{out}/grafana/home", f"{sec}/grafana-admin-password", f"{sec}/smtp-password"),
         "PROMETHEUS": tree_hash(f"{out}/prometheus"),
         "BLACKBOX": tree_hash(f"{out}/blackbox"),
         "COLLECTOR": tree_hash(f"{mdir}/collector", f"{sec}/ai-keys.json"),

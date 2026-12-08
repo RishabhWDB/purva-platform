@@ -38,6 +38,7 @@ services:
       - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
       - ${RENDERED}/grafana/provisioning:/etc/grafana/provisioning:ro
       - ${RENDERED}/grafana/dashboards:/etc/grafana/dashboards:ro
+      - ${RENDERED}/grafana/home:/etc/grafana/home:ro
       - grafana-data:/var/lib/grafana
       - ${SECRETS}/grafana-admin-password:/run/secrets/grafana-admin-password:ro
       - ${SECRETS}/smtp-password:/run/secrets/smtp-password:ro
