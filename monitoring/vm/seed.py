@@ -12,6 +12,10 @@ and remembers that in --state, so it never undoes a change made in Grafana:
   - a team "team-<app>" per app that may view folder "<app>"
   - a team "managers" that may view folder "Overview"
   - folders "Platform" and "Alerts": admins only
+  - home pages: each team "team-<app>" opens on its app's home (its AI keys),
+    "managers" on the Overview home, everyone else on the Platform home (admins;
+    someone who can't open that gets the plain home). Change in Administration >
+    Default preferences, or a team's Settings tab.
   - the alert rules below (levels from monitoring.conf), editable in Grafana
   - the default email contact point gets the admin-email secret (the address
     scripts/monitoring-setup.sh asked for), so alerts reach you from day one
@@ -132,7 +136,7 @@ def main():
             state = json.load(f)
     except (FileNotFoundError, ValueError):
         state = {}
-    done = {k: set(state.get(k, [])) for k in ("teams", "folders", "rules", "contacts")}
+    done = {k: set(state.get(k, [])) for k in ("teams", "folders", "rules", "contacts", "homes")}
     did = []
 
     def save():
@@ -169,6 +173,25 @@ def main():
         g.call("POST", f"/api/folders/{uid}/permissions", {"items": items})
         done["folders"].add(key)
         did.append(f"folder {title}: {', '.join(start[title]) or 'admins only'}")
+    save()
+
+    # Home pages, once each (dashboards.py home()).
+    homes = {"org": ("/api/org/preferences", "home-admin"),
+             "managers": (f"/api/teams/{teams.get('managers')}/preferences", "home-overview")}
+    homes.update({f"team-{x}": (f"/api/teams/{teams.get(f'team-{x}')}/preferences", f"home-{x}")
+                  for x in app_names})
+    for who, (path, uid) in homes.items():
+        if who in done["homes"] or (who != "org" and who not in teams):
+            continue
+        try:
+            g.call("GET", f"/api/dashboards/uid/{uid}")
+        except RuntimeError:
+            continue  # not provisioned yet; next sync
+        prefs = g.call("GET", path) or {}  # teams only take PUT, which replaces everything
+        prefs = {k: prefs.get(k, "") for k in ("theme", "timezone", "weekStart")}
+        g.call("PUT", path, {**prefs, "homeDashboardUID": uid})
+        done["homes"].add(who)
+        did.append(f"home page {who}: {uid}")
     save()
 
     # Alert rules.

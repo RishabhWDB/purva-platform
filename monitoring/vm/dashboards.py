@@ -442,16 +442,21 @@ def dash_list(title, w=12, h=8, tag=None, starred=False, recent=False, desc=""):
     return p
 
 
-def home(ctx):
-    """Everyone's home page (grafana.ini default_home_dashboard_path). Not in any folder.
-    Every list on it shows only what the viewer may open, so it suits admins, managers and app teams."""
+def home(ctx, uid="home", title="Home", keys=None):
+    """A home page. Every list on it shows only what the viewer may open.
+    keys: None = no AI key panel, "" = every key, 'app="x"' = that app's keys.
+      home           grafana.ini default_home_dashboard_path, for anyone without one below
+      home-admin     Platform folder, org default (seed.py), every key
+      home-overview  Overview folder, team "managers" (seed.py), every key
+      home-<app>     <app> folder, team "team-<app>" (seed.py), that app's keys"""
     intro = text("", "### Is anything wrong?  Then pick a dashboard\n"
                  "Problems show in the first box. Each list below only shows dashboards you are allowed "
                  "to open; ask an admin if one you need is missing.", h=3)
     intro["transparent"] = True
-    d = board("home", "Home", [
+    d = board(uid, title, [
         intro,
         alert_list("Needs attention now (nothing listed = all fine)", h=4),
+        ai_keys_panel(keys, h=4) if keys is not None else None,
         dash_list("Company-wide (managers)", w=8, h=10, tag="summary",
                   desc="Status: which apps are up, AI keys working. Costs by project: Azure plus AI APIs per app. "
                        "Azure costs: every Azure charge. Platform: the monitoring VM and all logs (admins)."),
@@ -470,5 +475,9 @@ def build(ctx):
                         "by-project.json": by_project(ctx)},
            "Platform": {"platform.json": platform(ctx)}}
     for a in ctx.apps:
-        out[a] = {f"{a}.json": app_board(ctx, a)}
+        out[a] = {f"{a}.json": app_board(ctx, a),
+                  "home.json": home(ctx, f"home-{a}", f"Home ({a})",
+                                    f'app="{a}"' if a in ctx.key_apps else None)}
+    out["Overview"]["home.json"] = home(ctx, "home-overview", "Home (managers)", "")
+    out["Platform"]["home.json"] = home(ctx, "home-admin", "Home (admin)", "")
     return out

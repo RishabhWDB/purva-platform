@@ -67,6 +67,11 @@ What's there at the start (made once; after that the VM never changes it):
 So adding your manager is: New user → add to team **managers**. A developer: New user →
 add to **team-sima**. A new app in `apps/` gets its folder and team by itself.
 
+Home pages (Grafana's **Home**): admins open on Platform → Home (admin) with every AI key,
+**managers** on Overview → Home (managers), each **team-&lt;app&gt;** on its folder's Home with only
+that app's AI keys. Anyone in no team gets a plain home with just the lists they may open.
+Change them in Administration → Default preferences, or a team's Settings tab.
+
 Alerts start going to your email (contact point "Admin email"). Every alert has a label
 `notify`: `everyone` for app down, AI key failing and high Azure cost; `admin` for the
 VM's own problems. App alerts also carry `app=<name>`. To email your manager or a team,
