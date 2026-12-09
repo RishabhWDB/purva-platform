@@ -207,7 +207,7 @@ def status(ctx):
         row("Alerts"),
         alert_list("Firing now"),
     ]
-    return board("overview-status", "Status", items, tags=["overview"], time="now-24h")
+    return board("overview-status", "Status", items, tags=["overview", "summary"], time="now-24h")
 
 
 def costs(ctx):
@@ -243,7 +243,7 @@ def costs(ctx):
              "day to report usage, so today and yesterday fill in late. Amounts are before tax, in the "
              "subscription's billing currency.", h=3),
     ]
-    return board("overview-costs", "Azure costs", items, tags=["overview", "costs"], time="now-30d", refresh="", tz="utc")
+    return board("overview-costs", "Azure costs", items, tags=["overview", "costs", "summary"], time="now-30d", refresh="", tz="utc")
 
 
 
@@ -338,7 +338,7 @@ def by_project(ctx):
              "(per account; the key needs billing:read), in USD, converted to INR at that day's rate. "
              "Groq and Gemini report no spend and are on free tiers, so they count as 0.", h=3),
     ]
-    return board("overview-by-project", "Costs by project", items, tags=["overview", "costs"],
+    return board("overview-by-project", "Costs by project", items, tags=["overview", "costs", "summary"],
                  time="now/M", refresh="", tz="utc")
 
 
@@ -430,34 +430,38 @@ def platform(ctx):
                   "renameByName": {"Value": "HTTP status (200 = fine, 401/403 = bad key, 402 = no credit, "
                                             "429 = busy but fine, 0 = no answer)"}}}]),
     ]
-    return board("platform", "Platform (admin)", items, tags=["admin"], variables=[app_var, search])
+    return board("platform", "Platform (admin)", items, tags=["admin", "summary"], variables=[app_var, search])
 
 
-def dash_list(title, w=12, h=8, search=False, starred=False, recent=False):
+def dash_list(title, w=12, h=8, tag=None, starred=False, recent=False, desc=""):
     """Grafana's own dashboard list: shows only what the person viewing it may open."""
-    return panel("dashlist", title, [], w, h, options={
-        "showSearch": search, "showStarred": starred, "showRecentlyViewed": recent,
-        "showHeadings": False, "showFolderNames": True, "maxItems": 100, "query": "", "tags": [],
-        "includeVars": False, "keepTime": False})
+    p = panel("dashlist", title, [], w, h, desc=desc, options={
+        "showSearch": tag is not None, "showStarred": starred, "showRecentlyViewed": recent,
+        "showHeadings": starred and recent, "showFolderNames": False, "maxItems": 50, "query": "",
+        "tags": [tag] if tag else [], "includeVars": False, "keepTime": False})
+    return p
 
 
 def home(ctx):
-    """Everyone's home page (grafana.ini default_home_dashboard_path). Not in any folder."""
-    guide = (
-        "**Overview** (managers): **Status** (apps up, AI keys, firing alerts), **Costs by project** and "
-        "**Azure costs**.  \n"
-        "**One folder per app** (that app's team): health, AI keys, cost and logs.  \n"
-        "**Platform** (admins): the monitoring VM and all logs.  \n"
-        "*Admins: people and teams in Administration → Users and access; who sees a folder in "
-        "Dashboards → the folder → Manage permissions.*")
-    items = [
-        text("Monitoring", guide, h=5),
-        dash_list("Your dashboards", w=8, h=14, search=True),
-        dash_list("Recently viewed", w=8, h=14, recent=True),
-        dash_list("Starred (click ☆ on any dashboard)", w=8, h=14, starred=True),
-        alert_list("Firing now (alerts you can see)", h=7),
-    ]
-    return board("home", "Home", items, time="now-24h", refresh="1m")
+    """Everyone's home page (grafana.ini default_home_dashboard_path). Not in any folder.
+    Every list on it shows only what the viewer may open, so it suits admins, managers and app teams."""
+    intro = text("", "### Is anything wrong?  Then pick a dashboard\n"
+                 "Problems show in the first box. Each list below only shows dashboards you are allowed "
+                 "to open; ask an admin if one you need is missing.", h=3)
+    intro["transparent"] = True
+    d = board("home", "Home", [
+        intro,
+        alert_list("Needs attention now (nothing listed = all fine)", h=4),
+        dash_list("Company-wide (managers)", w=8, h=10, tag="summary",
+                  desc="Status: which apps are up, AI keys working. Costs by project: Azure plus AI APIs per app. "
+                       "Azure costs: every Azure charge. Platform: the monitoring VM and all logs (admins)."),
+        dash_list("Apps: health, cost and logs", w=8, h=10, tag="app",
+                  desc="One dashboard per app, open to that app's team."),
+        dash_list("Your starred and recent", w=8, h=10, starred=True, recent=True,
+                  desc="Click the star at the top of any dashboard to pin it here."),
+    ], time="now-24h", refresh="1m")
+    d["timepicker"] = {"hidden": True}  # nothing on this page depends on the time range
+    return d
 
 
 def build(ctx):
