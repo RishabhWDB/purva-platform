@@ -28,6 +28,10 @@ num_eq() { awk -v a="$1" -v b="$2" 'BEGIN { exit !((a + 0) == (b + 0)) }'; }
 is_guid() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; }
 valid_app_name() { printf '%s' "$1" | grep -Eq '^[a-z][a-z0-9-]{0,31}$'; }
 
+# with_sub VALUE: VALUE with {sub} replaced by the first 8 characters of the subscription
+# ID, so names that must be unique across all of Azure change with the account.
+with_sub() { printf '%s' "$1" | sed "s/{sub}/$(printf '%s' "$P_SUB" | cut -c1-8)/g"; }
+
 # Platform settings -> P_* variables (dies on a bad value)
 load_platform() {
   local f=platform.conf
@@ -37,18 +41,22 @@ load_platform() {
   P_OWNER_ID="$(conf_get $f GITHUB_OWNER_ID)"; P_REPO_ID="$(conf_get $f GITHUB_REPO_ID)"
   P_GROUP="$(conf_get $f PLATFORM_GROUP)"; P_IDENTITY="$(conf_get $f DEPLOYER_IDENTITY)"
   P_CLIENT="$(conf_get $f DEPLOYER_CLIENT_ID)"
-  P_ACR="$(conf_get $f ACR_NAME)"; P_ACR_GROUP="$(conf_get $f ACR_GROUP)"
+  P_ACR="$(with_sub "$(conf_get $f ACR_NAME)")"; P_ACR_GROUP="$(conf_get $f ACR_GROUP)"
   P_ENV="$(conf_get $f ENV_NAME)"; P_ENV_GROUP="$(conf_get $f ENV_GROUP)"
-  P_ENV_ROLE="$(conf_get $f ENV_ROLE_NAME)"
+  P_ENV_ROLE="$(with_sub "$(conf_get $f ENV_ROLE_NAME)")"
+  P_SWA_ROLE="$(with_sub "$(conf_get $f SWA_ROLE_NAME)")"
+  P_WS="$(conf_get $f LOG_WORKSPACE)"; P_DOMAIN="$(conf_get $f APPS_DOMAIN)"
   is_guid "$P_SUB" || die "bad SUBSCRIPTION_ID in $f"
   is_guid "$P_TENANT" || die "bad TENANT_ID in $f"
   [ -z "$P_CLIENT" ] || is_guid "$P_CLIENT" || die "bad DEPLOYER_CLIENT_ID in $f"
   printf '%s' "$P_ACR" | grep -Eq '^[a-z0-9]{5,50}$' || die "bad ACR_NAME in $f"
   printf '%s' "$P_REPO" | grep -Eq '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$' || die "bad GITHUB_REPO in $f"
-  for v in "$P_GROUP" "$P_IDENTITY" "$P_ACR_GROUP" "$P_ENV" "$P_ENV_GROUP"; do
+  for v in "$P_GROUP" "$P_IDENTITY" "$P_ACR_GROUP" "$P_ENV" "$P_ENV_GROUP" "$P_WS"; do
     printf '%s' "$v" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' || die "bad name '$v' in $f"
   done
   [ -n "$P_ENV_ROLE" ] || die "ENV_ROLE_NAME is empty in $f"
+  [ -n "$P_SWA_ROLE" ] || die "SWA_ROLE_NAME is empty in $f"
+  [ -z "$P_DOMAIN" ] || printf '%s' "$P_DOMAIN" | grep -Eq '^[a-z0-9.-]+$' || die "bad APPS_DOMAIN in $f"
   P_SERVER="$P_ACR.azurecr.io"
 }
 

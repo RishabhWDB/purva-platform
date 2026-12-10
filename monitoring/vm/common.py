@@ -8,8 +8,7 @@ import urllib.request
 IMDS = os.environ.get("IMDS_URL", "http://169.254.169.254").rstrip("/")
 
 
-def conf(path):
-    """KEY=value file -> dict (comments, blanks ignored; last one wins)."""
+def _read(path):
     out = {}
     with open(path) as f:
         for line in f:
@@ -18,6 +17,28 @@ def conf(path):
                 continue
             k, v = line.split("=", 1)
             out[k.strip()] = v.split(" #")[0].strip()
+    return out
+
+
+def _sub8(path):
+    """First 8 characters of SUBSCRIPTION_ID in the platform.conf above path."""
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        p = os.path.join(d, "platform.conf")
+        if os.path.exists(p):
+            return _read(p).get("SUBSCRIPTION_ID", "")[:8]
+        if os.path.dirname(d) == d:
+            return ""
+        d = os.path.dirname(d)
+
+
+def conf(path):
+    """KEY=value file -> dict (comments, blanks ignored; last one wins). {sub} in a value
+    becomes the first 8 characters of the subscription ID (names unique across Azure)."""
+    out = _read(path)
+    if any("{sub}" in v for v in out.values()):
+        sub = _sub8(path)
+        out = {k: v.replace("{sub}", sub) for k, v in out.items()}
     return out
 
 

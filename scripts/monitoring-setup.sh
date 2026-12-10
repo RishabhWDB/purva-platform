@@ -34,8 +34,8 @@ load_platform
 M=monitoring/monitoring.conf
 [ -f "$M" ] || die "$M not found"
 GROUP="$(conf_get $M GROUP)"; VM="$(conf_get $M VM_NAME)"; SIZES="$(conf_get $M VM_SIZES)"
-IMAGE="$(conf_get $M VM_IMAGE)"; IMAGE_ARM="$(conf_get $M VM_IMAGE_ARM64)"; DISK="$(conf_get $M DISK_GB)"; LABEL="$(conf_get $M DNS_LABEL)"
-KV="$(conf_get $M KEY_VAULT)"; WS_GROUP="$(conf_get $M LOG_WORKSPACE_GROUP)"; WS="$(conf_get $M LOG_WORKSPACE)"
+IMAGE="$(conf_get $M VM_IMAGE)"; IMAGE_ARM="$(conf_get $M VM_IMAGE_ARM64)"; DISK="$(conf_get $M DISK_GB)"; LABEL="$(with_sub "$(conf_get $M DNS_LABEL)")"
+KV="$(with_sub "$(conf_get $M KEY_VAULT)")"; WS_GROUP="$P_ENV_GROUP"; WS="$P_WS"
 HOST="$LABEL.$P_LOCATION.cloudapp.azure.com"
 for v in "$GROUP" "$VM" "$KV" "$LABEL" "$WS_GROUP" "$WS"; do
   printf '%s' "$v" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' || die "bad name '$v' in $M"

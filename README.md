@@ -6,7 +6,7 @@ it**, and holds every app's settings. Teams have no way to change an app, its si
 anything else in Azure, even by editing their own workflow.
 
 ```
-team repo (push to main) ──build + upload──▶ purvashared82aaf9d4.azurecr.io/<app>
+team repo (push to main) ──build + upload──▶ <registry>.azurecr.io/<app>
                                                          │
 this repo, every 5 min ──finds the new image──▶ deploys it with apps/<app>.conf
 ```
@@ -29,6 +29,7 @@ this repo, every 5 min ──finds the new image──▶ deploys it with apps/<
 | `.github/workflows/deploy.yml` | Runs when the timer starts it, on a push to main, or by hand. |
 | `monitoring/` | The monitoring VM: up/down checks, AI key checks, Azure costs, logs, alert emails; people and access managed in Grafana. See [monitoring/README.md](monitoring/README.md). |
 | `scripts/monitoring-setup.sh` | Cloud Shell: creates the monitoring VM and sets its secrets. |
+| `scripts/account.sh` | Cloud Shell: creates whatever is missing (registry, environment, apps, team upload identities, websites); moves every app's settings to another Azure account. See [MOVING.md](MOVING.md). |
 
 ## How a deploy works
 
@@ -60,10 +61,10 @@ stays in `deploy.yml` as a backup. Every run's summary has a table of what happe
 git clone https://github.com/RishabhWDB/purva-platform && cd purva-platform
 bash scripts/azure-setup.sh status            # who can do what today
 DRY_RUN=1 bash scripts/azure-setup.sh setup
-bash scripts/azure-setup.sh setup             # prints DEPLOYER_CLIENT_ID
+bash scripts/azure-setup.sh setup             # writes DEPLOYER_CLIENT_ID into platform.conf
 ```
 
-1. Put the printed `DEPLOYER_CLIENT_ID` (and `GITHUB_REPO_ID`) in `platform.conf` and push.
+1. Check `GITHUB_REPO_ID` in `platform.conf`, then commit and push it.
 2. Run the workflow by hand with `dry_run` on, then off. Every app should be "up to date".
 3. Only then take the teams' rights away:
 
@@ -96,8 +97,10 @@ bash scripts/deploy-timer.sh status    # a run every 5 minutes, "Succeeded"
   `az containerapp secret set …`.
   - Don't run a team repo's `deploy/azure.sh` without reading it first: the team can edit it,
     and you'd be running it as Owner.
-- **New app:** create it as before, add `apps/<app>.conf`, then rerun `azure-setup.sh setup`
-  and `lock`.
+- **New app:** add `apps/<app>.conf`, then in Cloud Shell `bash scripts/account.sh create`
+  (makes the app and the team's upload identity), `azure-setup.sh setup` and `lock`, and
+  `account.sh teams` for the lines the team puts in its `deploy/azure-deploy.conf`.
+- **Another Azure account:** [MOVING.md](MOVING.md).
 
 ## Limits
 

@@ -169,8 +169,8 @@ def main():
     host = f"{mon['DNS_LABEL']}.{region}.cloudapp.azure.com"
     site = a.site or host
     public_url = a.public_url or f"https://{host}"
-    ws = (f"/subscriptions/{plat['SUBSCRIPTION_ID']}/resourceGroups/{mon['LOG_WORKSPACE_GROUP']}"
-          f"/providers/Microsoft.OperationalInsights/workspaces/{mon['LOG_WORKSPACE']}")
+    ws = (f"/subscriptions/{plat['SUBSCRIPTION_ID']}/resourceGroups/{plat['ENV_GROUP']}"
+          f"/providers/Microsoft.OperationalInsights/workspaces/{plat['LOG_WORKSPACE']}")
     try:
         with open(f"{sec}/ai-keys.json") as f:
             ai_keys = {k: v for k, v in json.load(f).items() if k.startswith("ai-key-")}
@@ -185,7 +185,7 @@ def main():
     files = {}
     bb = blackbox(ctx)
     files["blackbox/blackbox.json"] = jdump(bb)
-    files["prometheus/prometheus.json"] = jdump(prometheus(ctx, mon["APPS_DOMAIN"], bb))
+    files["prometheus/prometheus.json"] = jdump(prometheus(ctx, plat["APPS_DOMAIN"], bb))
     ds, dprov = grafana_provisioning(ctx, "costs")
     files["grafana/provisioning/datasources/datasources.yaml"] = jdump(ds)
     files["grafana/provisioning/dashboards/dashboards.yaml"] = jdump(dprov)

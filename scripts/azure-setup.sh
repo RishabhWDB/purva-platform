@@ -20,7 +20,6 @@ cd "$(dirname "$0")/.." || exit 1
 
 ACTION="${1:-status}"
 DRY_RUN="${DRY_RUN:-0}"
-SWA_ROLE="Static Web App upload token reader (purva)"
 case "$ACTION" in status|setup|lock|unlock) ;; *) die "usage: bash scripts/azure-setup.sh status|setup|lock|unlock" ;; esac
 
 run() {
@@ -29,6 +28,7 @@ run() {
 }
 
 load_platform
+SWA_ROLE="$P_SWA_ROLE"
 command -v jq >/dev/null || die "jq not found"
 sub="$(az account show --query id -o tsv 2>/dev/null)" || die "not signed in (az login)"
 [ "$sub" = "$P_SUB" ] || die "signed in to subscription $sub, expected $P_SUB (az account set --subscription $P_SUB)"
@@ -80,8 +80,11 @@ group_id() { printf '%s/resourceGroups/%s' "$SUBID" "$1"; }
 swa_id() { az staticwebapp show --name "$1" --resource-group "$2" --query id -o tsv 2>/dev/null; }
 
 ensure_swa_role() {
-  local f
-  if [ -n "$(az role definition list --name "$SWA_ROLE" --custom-role-only true --query '[].id' -o tsv 2>/dev/null)" ]; then
+  local f scopes
+  scopes="$(az role definition list --name "$SWA_ROLE" --custom-role-only true --query '[].assignableScopes[]' -o tsv 2>/dev/null)"
+  if [ -n "$scopes" ]; then
+    printf '%s\n' "$scopes" | grep -qixF "$SUBID" \
+      || die "a role named '$SWA_ROLE' already exists for another subscription in this directory. Change SWA_ROLE_NAME in platform.conf and rerun."
     info "  role '$SWA_ROLE': exists"; return 0
   fi
   f="$(mktemp "${TMPDIR:-/tmp}/swarole.XXXXXX")"
@@ -157,7 +160,15 @@ if [ "$ACTION" = setup ]; then
 
   info ""
   info "Done. Deployer client ID: $CLIENT"
-  info "Put it in platform.conf as DEPLOYER_CLIENT_ID=$CLIENT and push to main."
+  if [ "$P_CLIENT" = "$CLIENT" ]; then
+    info "platform.conf already has it."
+  elif [ "$DRY_RUN" = 1 ]; then
+    info "Dry run: would write DEPLOYER_CLIENT_ID=$CLIENT into platform.conf."
+  else
+    conf_set platform.conf DEPLOYER_CLIENT_ID "$CLIENT"
+    info "Wrote DEPLOYER_CLIENT_ID=$CLIENT into platform.conf. Commit and push it:"
+    info "  git commit -am 'Deployer client ID' && git push"
+  fi
   exit 0
 fi
 
